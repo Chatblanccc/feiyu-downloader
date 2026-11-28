@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { wechatSite, channelsEndpoint } = require('./wechat.cjs');
 const { randomUUID, createHash } = require('node:crypto');
-const { DownloadError, parseShareLinks } = require('./core/protocol');
+const { DownloadError, parseShareLinks, hasXAccountCookie } = require('./core/protocol');
 const { readDouyinPage, douyinInfo, supportsDouyinURL, douyinVideoID } = require('./douyin.cjs');
 
 const { loginSite, acceptsCookieDomain } = require('./core/site');
@@ -31,6 +31,7 @@ function cookieFileContent(cookies, sourceURL, now = Date.now() / 1000) {
     if (cookie.httpOnly) fields[0] = '#HttpOnly_' + fields[0];
     rows.push(fields.join('\t'));
   }
+  if (loginSite(sourceURL)==='x.com' && !hasXAccountCookie(rows)) throw new DownloadError('xGuestCookies');
   if (rows.length === 1) throw new DownloadError('missingSiteSession');
   const content = rows.join('\n') + '\n';
   if (Buffer.byteLength(content) > 16 * 1024 * 1024) throw new DownloadError('invalidCookieFile');
@@ -67,7 +68,8 @@ function createSiteSession({ BrowserWindow, WebContentsView, ipcMain, session, p
     try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password; }
     catch { return false; }
   }
-  async function open(text) {
+  async function open(text, {signal} = {}) {
+    if (signal?.aborted) return false;
     if (websiteWindow && !websiteWindow.isDestroyed()) {
       websiteWindow.focus();
       throw new Error('请先完成或关闭当前网站的登录窗口。');
@@ -96,38 +98,53 @@ function createSiteSession({ BrowserWindow, WebContentsView, ipcMain, session, p
       if(allowed(next)) void page.loadURL(next).catch(()=>{});
       return {action:'deny'};
     });
-    const showLocation = () => {
+    const hasXLogin=async () => {
+      const cookies=await store.cookies.get({url:'https://api.x.com/1.1/',name:'auth_token'});
+      return cookies.some(cookie=>!!cookie.value);
+    };
+    const canApprove=async () => loginSite(page.getURL())===site && (site!=='x.com' || await hasXLogin().catch(()=>false));
+    let locationVersion=0;
+    const showLocation = async () => {
       if(win.isDestroyed()) return;
-      const here = page.getURL(), canFinish = loginSite(here)===site;
+      const version=++locationVersion, here=page.getURL(), canFinish=await canApprove();
+      if(win.isDestroyed() || version!==locationVersion || page.getURL()!==here) return;
       let host='';
       try { host=new URL(here).host; } catch {}
+      if (site==='x.com' && !canFinish && host) host+=' · 请先完成 X 账号登录';
       win.webContents.send('feiyu-login:location',{host,canFinish});
     };
     page.on('did-navigate',showLocation); page.on('did-navigate-in-page',showLocation);
+    const changed=(_event,cookie)=>{ if(cookie.name==='auth_token') void showLocation(); };
+    if(site==='x.com') store.cookies.on('changed',changed);
     let approved=false;
-    const decide=(event,finish)=>{
+    const decide=async (event,finish)=>{
       if(event.sender!==win.webContents || event.senderFrame!==win.webContents.mainFrame) return;
-      if(finish===true && loginSite(page.getURL())!==site) return;
+      if(finish===true && (!(await canApprove()) || win.isDestroyed() || loginSite(page.getURL())!==site)) return;
       approved=finish===true;
       win.close();
     };
     ipcMain.on('feiyu-login:decision',decide);
+    const abort=()=>{if(!win.isDestroyed()) win.destroy();};
     const result=new Promise(resolve=>win.once('closed',()=>{
+      signal?.removeEventListener('abort',abort);
       ipcMain.removeListener('feiyu-login:decision',decide);
+      if(site==='x.com') store.cookies.removeListener('changed',changed);
       if(!page.isDestroyed()) page.close();
       websiteWindow=null; onBusyChange();
       if (!approved) void clear(url,profile).catch(()=>{});
       resolve(approved ? {type:'session',profile} : false);
     }));
+    signal?.addEventListener('abort',abort,{once:true});
     try {
       await win.loadFile(path.join(__dirname,'../renderer/login.html'),{query:{site}});
       if(!win.isDestroyed()){
         win.show();
-        void page.loadURL(url).catch(error=>{
+        const loginURL=site==='x.com' ? 'https://x.com/i/flow/login' : url;
+        void page.loadURL(loginURL).catch(error=>{
           if(error.code!=='ERR_ABORTED' && !win.isDestroyed()) win.webContents.send('feiyu-login:location',{host:'网站暂时无法打开，请检查网络。',canFinish:false});
         });
       }
-    } catch(error) { if(!win.isDestroyed()) win.destroy(); throw error; }
+    } catch(error) { if(!win.isDestroyed()) win.destroy(); if(!signal?.aborted) throw error; }
     return result;
   }
   async function prepare(sourceURL,profile) {

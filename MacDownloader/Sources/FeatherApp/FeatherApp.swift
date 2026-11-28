@@ -265,11 +265,17 @@ private actor UILifecycleEngine: DownloadServing {
             checks["extremeDurationRejected"] = ApplicationModel.duration(.greatestFiniteMagnitude) == "--:--"
                 && ApplicationModel.duration(.nan) == "--:--" && ApplicationModel.duration(178) == "2:58"
 
-            let updatePreviewModel = ApplicationModel(engine: UILifecycleEngine(), historyFile: directory.appendingPathComponent("update-preview.json"))
+            let updatePreviewEngine = UILifecycleEngine()
+            let updatePreviewModel = ApplicationModel(engine: updatePreviewEngine, historyFile: directory.appendingPathComponent("update-preview.json"))
             let previewUpdater = AppUpdater(model: updatePreviewModel)
             var previewRelaunched = false
             updatePreviewModel.shareText = "https://example.com/update-preview"
             updatePreviewModel.resolvePreview()
+            // Check cancellation during native cleanup, rather than cancelling before the engine starts.
+            for _ in 0..<100 {
+                if await updatePreviewEngine.resolveCalls > 0 { break }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
             updatePreviewModel.cancelPreview()
             previewUpdater.prepareToRelaunch { previewRelaunched = true }
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -476,9 +482,14 @@ private actor UILifecycleEngine: DownloadServing {
             await model.shutdown()
             try await Task.sleep(nanoseconds: 100_000_000)
             checks.merge(try await SiteLoginChecks.run(directory: directory)) { _, latest in latest }
+            var scope = "offline injected engines, synthetic in-memory site sessions and temporary downloads"
+            if let post = ProcessInfo.processInfo.environment["FEATHER_TEST_X_POST"], AppTools.testDataDirectory != nil {
+                checks.merge(try await SiteLoginChecks.checkLiveGuestPost(post, in: directory)) { _, latest in latest }
+                scope += ", plus an anonymous online X login-window check"
+            }
             return ["success": checks.values.allSatisfy { $0 }, "checks": checks,
                     "maximumConcurrentResolvers": await engine.maximumResolvers,
-                    "scope": "offline injected engines, synthetic in-memory site sessions and temporary downloads"]
+                    "scope": scope]
         } catch { return ["success": false, "checks": checks, "error": error.localizedDescription] }
     }
 }

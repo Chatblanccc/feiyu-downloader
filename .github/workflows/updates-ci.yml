@@ -4,6 +4,7 @@ on:
     paths:
       - 'MacDownloader/**'
       - 'Shared/wechat-media.js'
+      - 'Shared/yt-dlp-plugins/**'
       - 'updates/**'
       - 'scripts/**'
       - 'tests/**'
@@ -13,6 +14,7 @@ on:
     paths:
       - 'MacDownloader/**'
       - 'Shared/wechat-media.js'
+      - 'Shared/yt-dlp-plugins/**'
       - 'updates/**'
       - 'scripts/**'
       - 'tests/**'

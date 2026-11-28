@@ -44,6 +44,19 @@ class CookieVault(private val context: Context) {
             }
         }.toList()
         check(lines.isNotEmpty()) { "文件中没有${site.label}网站的 Cookie。" }
+        if (site==Site.X) {
+            val now=System.currentTimeMillis()/1000
+            val usable=lines.any { line ->
+                val p=line.removePrefix("#HttpOnly_").split('\t')
+                val host=p[0].trimStart('.').lowercase()
+                val expires=p[4].toLongOrNull()
+                val matchesHost=host=="api.x.com" || (host=="x.com" && p[1].equals("TRUE",true))
+                val path=p[2].trimEnd('/')
+                matchesHost && (path.isEmpty() || path=="/1.1") && p[5]=="auth_token" &&
+                    p[6].isNotBlank() && expires!=null && (expires==0L || expires>now)
+            }
+            check(usable) { "文件中缺少可用于 X 官方 API 的有效登录 Cookie。请在 X 登录后重新导出。" }
+        }
         save(site,"file",("# Netscape HTTP Cookie File\n"+lines.joinToString("\n")+"\n").toByteArray())
     }
 
@@ -65,6 +78,10 @@ class CookieVault(private val context: Context) {
             }
         }
         if (rows.isEmpty()) throw NoSavedSession()
+        if (site==Site.X && rows.none { row ->
+                val p=row.split('\t')
+                p[0]=="api.x.com" && p[5]=="auth_token" && p[6].isNotBlank()
+            }) error("请先在 X 登录，再确认能够打开原帖。")
         val bytes=("# Netscape HTTP Cookie File\n"+rows.joinToString("\n")+"\n").toByteArray()
         check(bytes.size<=1024*1024) { "网站会话数据过大。" }
         save(site,"session",bytes)

@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'WindowsDownloader/**'
+      - 'Shared/yt-dlp-plugins/**'
       - '.github/workflows/windows-ci.yml'
   push:
     branches: [main]
     paths:
       - 'WindowsDownloader/**'
+      - 'Shared/yt-dlp-plugins/**'
       - '.github/workflows/windows-ci.yml'
   workflow_dispatch:
 

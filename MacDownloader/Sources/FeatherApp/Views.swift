@@ -151,7 +151,7 @@ struct FeatherRootView: View {
             HStack {
                 Label("新建下载", systemImage: "link").font(.system(size: 14, weight: .semibold)).foregroundStyle(featherInk)
                 Spacer()
-                Text(model.extractedURLs.count > 1 ? "已识别 \(model.extractedURLs.count) 个链接 · 预览显示首个视频" : "支持完整分享文案与批量链接").font(.system(size: 11)).foregroundStyle(.secondary)
+                ShareSiteSummary(urls: model.extractedURLs, logins: model.siteLogins)
             }
             ZStack(alignment: .topLeading) {
                 if model.shareText.isEmpty {
@@ -203,6 +203,9 @@ struct FeatherRootView: View {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
                     if let url = model.extractedURLs.first, WeChatBrowserAdapter.supports(url) { Link("打开微信分享页", destination: url) }
                     Text(error).textSelection(.enabled).lineLimit(5).fixedSize(horizontal: false, vertical: true)
+                    if model.xPreviewRecovery != nil {
+                        Button("用 X 账号重试") { DispatchQueue.main.async { model.resolvePreview(withXAccount: true) } }
+                    }
                 }.font(.system(size: 11)).foregroundStyle(.secondary)
                     .padding(11).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.orange.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
@@ -598,6 +601,10 @@ struct DownloadRow: View {
                 }
                 if let error = item.error {
                     Text(error).font(.system(size: 10)).foregroundStyle(.orange).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                    if item.canTryXAccount {
+                        Button("用 X 账号重试") { DispatchQueue.main.async { model.retry(item.id, withXAccount: true) } }
+                            .controlSize(.small)
+                    }
                 } else {
                     Text(item.detail).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(2)
                 }
@@ -646,7 +653,7 @@ struct FeatherSettingsView: View {
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
             Divider()
-            SiteLoginSettings(logins: model.siteLogins, currentSite: LoginSite.identify(model.extractedURLs.first))
+            SiteLoginSettings(logins: model.siteLogins, linkedSites: LoginSite.sites(in: model.extractedURLs))
             Divider()
             VStack(alignment: .leading, spacing: 10) {
                 HStack {

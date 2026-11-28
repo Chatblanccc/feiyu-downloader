@@ -422,11 +422,11 @@ final class DownloadCoreTests: XCTestCase {
             guard source == .site(site, "new") else { throw gate }
             return 123
         }
-        XCTAssertEqual(attempted, [.none, .site(site, "old"), .site(site, "new")])
+        XCTAssertEqual(attempted, [.site(site, "old"), .site(site, "new")])
         XCTAssertEqual(value, 123)
         XCTAssertTrue(authenticated)
         for url in [site.home, URL(string: "https://ynvan.com/")!] {
-            let (_, used) = try await SiteLoginFlow.run(url: url, saved: { _ in XCTFail(); return nil },
+            let (_, used) = try await SiteLoginFlow.run(url: url, saved: { candidate in XCTAssertEqual(url, site.home); XCTAssertEqual(candidate, site); return nil },
                 request: { _, _ in XCTFail(); return "" }) { source in XCTAssertEqual(source, .none) }
             XCTAssertFalse(used)
         }
@@ -454,7 +454,79 @@ final class DownloadCoreTests: XCTestCase {
             request: { _, _ in XCTFail(); return "" }) { try await engine.resolve(shareText: url.absoluteString, authentication: $0) }
         XCTAssertTrue(used)
         XCTAssertNil(metadata.httpHeaders["Cookie"])
-        XCTAssertEqual(http.requests.count, 2)
+        XCTAssertEqual(http.requests.count, 1)
+    }
+
+    func testAuthFallbackKeepsOnlyThisDouyinSession() throws {
+        let expiry = Int64(Date().timeIntervalSince1970) + 3600
+        let rows = "#HttpOnly_.douyin.com\tTRUE\t/path\tTRUE\t" + String(expiry) + "\tfirst\tfake\n" +
+            "www.douyin.com\tFALSE\t/\tFALSE\t0\tsecond\tfake\n" +
+            ".bilibili.com\tTRUE\t/\tTRUE\t0\twrong\tfake"
+        let cookies = try DouyinBrowserAdapter.websiteCookies(rows)
+        XCTAssertEqual(cookies.map(\.name), ["first", "second"])
+        XCTAssertEqual(cookies[0].domain, ".douyin.com")
+        XCTAssertEqual(cookies[0].path, "/path")
+        XCTAssertTrue(cookies[0].isSecure && cookies[0].isHTTPOnly)
+        XCTAssertEqual(cookies[1].domain, "www.douyin.com")
+        XCTAssertTrue(cookies[1].isSessionOnly)
+    }
+
+    func testXAccountRetryRequiresAnAmbiguousTwitterErrorAndPostURL() throws {
+        for detail in ["ERROR: [twitter] fixture: No video could be found in this tweet",
+                       "ERROR: [twitter+feiyu] fixture: No video could be found in this tweet",
+                       "ERROR: [twitter] fixture: Video #2 is unavailable"] {
+            let error = DownloadError.processFailed(1, detail)
+            XCTAssertTrue(error.hasAmbiguousXMedia)
+            XCTAssertFalse(error.requiresSiteLogin)
+            XCTAssertTrue(error.localizedDescription.contains("未获取到这条 X 帖子的媒体信息"))
+        }
+        for detail in ["[twitter] fixture: This tweet does not contain a video", "[twitter] fixture: Tweet has been deleted",
+                       "[twitter] fixture: HTTP Error 429: Too Many Requests", "[twitter] fixture: network connection failed",
+                       "[twitter] fixture: protected tweet", "[other] fixture: No video could be found in this tweet",
+                       "WARNING: [twitter] No video could be found in this tweet\nERROR: [twitter] HTTP Error 403"] {
+            XCTAssertFalse(DownloadError.processFailed(1, detail).hasAmbiguousXMedia, detail)
+        }
+        XCTAssertTrue(LoginSite.isXPost(URL(string: "https://twitter.com/example/status/123/video/2")))
+        XCTAssertFalse(LoginSite.isXPost(URL(string: "https://x.com.evil.example/example/status/123")))
+        XCTAssertFalse(LoginSite.isXPost(URL(string: "https://x.com/home")))
+        for line in ["x.com\tFALSE\t/\tTRUE\t0\tauth_token\tfixture",
+                     ".x.com\tTRUE\t/unrelated\tTRUE\t0\tauth_token\tfixture",
+                     ".twitter.com\tTRUE\t/\tTRUE\t0\tauth_token\tfixture",
+                     ".x.com\tTRUE\t/\tTRUE\t0\tauth_token\t",
+                     ".x.com\tTRUE\t/\tTRUE\t0\tguest_id\tfixture"] {
+            do { _ = try LoginSite.x.scopedCookies(line); XCTFail("Incomplete X session accepted") }
+            catch DownloadError.xLoginIncomplete {}
+        }
+        let row = "api.x.com\tFALSE\t/1.1/\tTRUE\t0\tauth_token\tfixture"
+        let acceptedRow = try LoginSite.x.scopedCookies(row)
+        XCTAssertTrue(acceptedRow.contains(row))
+    }
+
+    func testBundledPluginRunsOnlyForXPostsAndMapsBothTombstoneErrors() async throws {
+        let plugins = URL(fileURLWithPath: "/fixture/bundled-plugins")
+        let paths = ToolPaths(ytDLP: tools.ytDLP, ffmpeg: tools.ffmpeg, xPluginDirectory: plugins)
+        let post = "https://x.com/example/status/123"
+        for (source, marker, gated, account) in [
+            (post, "FEIYU_X_GUEST_UNAVAILABLE", true, false),
+            (post, "FEIYU_X_ACCOUNT_UNAVAILABLE", false, true),
+            ("https://example.org/status/123", "FEIYU_X_GUEST_UNAVAILABLE", false, false)
+        ] {
+            let runner = RecordingRunner { command in
+                if source == post {
+                    let start = try XCTUnwrap(command.arguments.firstIndex(of: "--no-plugin-dirs"))
+                    XCTAssertEqual(Array(command.arguments[start...start + 2]), ["--no-plugin-dirs", "--plugin-dirs", plugins.path])
+                } else { XCTAssertFalse(command.arguments.contains("--plugin-dirs")) }
+                let stderr = "ERROR: [twitter+feiyu] 123: " + marker
+                return ProcessResult(exitCode: 1, stderr: Data(stderr.utf8))
+            }
+            let engine = DownloadEngine(tools: paths, runner: runner)
+            do { _ = try await engine.resolve(shareText: source); XCTFail("Expected a visibility error") }
+            catch let typed as DownloadError {
+                XCTAssertEqual(typed.requiresSiteLogin, gated)
+                XCTAssertEqual(typed.localizedDescription.contains("当前账号"), account)
+                XCTAssertFalse(typed.hasAmbiguousXMedia)
+            }
+        }
     }
 
     func testXResolveKeepsIndexedURLAndRequiresExplicitBrowserAuthentication() async throws {
@@ -988,6 +1060,9 @@ private struct StandaloneCoreTests {
         try tests.testSiteLoginScopesAndFailures()
         try await tests.testAutomaticLoginRetriesOnlyTheGatedSite()
         try await tests.testKuaishouRetriesOnlyItsOfficialAPIWithMatchingCookies()
+        try tests.testAuthFallbackKeepsOnlyThisDouyinSession()
+        try tests.testXAccountRetryRequiresAnAmbiguousTwitterErrorAndPostURL()
+        try await tests.testBundledPluginRunsOnlyForXPostsAndMapsBothTombstoneErrors()
         try await tests.testXResolveKeepsIndexedURLAndRequiresExplicitBrowserAuthentication()
         try await tests.testProcessRunnerPreservesLiteralArgumentsAndDrainsOutput()
         try await tests.testProcessRunnerDeliversFirstLineWhileRealChildIsStillRunning()
@@ -1008,8 +1083,8 @@ private struct StandaloneCoreTests {
         try tests.testEmergencyGuardAllowsHealthyHeartbeatsAboveMemoryBudget()
         try await tests.testEmergencyGuardReallyExitsHungFixtureAndCleansOnlyOwnedGroups()
         try await tests.testEmergencyGuardRealHealthyMainDoesNotExit()
-        try CoreResourceReport.write(totalTests: 43, elapsed: Date().timeIntervalSince(start))
-        print("PASS: 43 DownloadCore regression tests including site-scoped automatic login.")
+        try CoreResourceReport.write(totalTests: 46, elapsed: Date().timeIntervalSince(start))
+        print("PASS: 46 DownloadCore regression tests including site-scoped automatic login.")
     }
 
     private static func runEmergencyGuardFixture(directory: URL, healthy: Bool) async throws {

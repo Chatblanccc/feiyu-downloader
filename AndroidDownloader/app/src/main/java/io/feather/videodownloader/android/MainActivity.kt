@@ -65,14 +65,14 @@ private val Blue=Color(0xFF3970DC)
     }
 }
 @Composable private fun LoginContinuation(vm: MainViewModel) {
-    val siteName by vm.loginSite.collectAsStateWithLifecycle()
+    val current by vm.loginPrompt.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var launched by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val site = launched?.let(Site::valueOf)
         launched = null
-        if (uri != null && site != null) vm.importAndContinue(site, uri) else vm.dismissLogin()
+        if (site != null) { if (uri != null) vm.importAndContinue(site, uri) else vm.dismissLogin(site) }
     }
     val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val site = launched?.let(Site::valueOf)
@@ -81,21 +81,29 @@ private val Blue=Color(0xFF3970DC)
         } else {
             launched = null
             if (site != null && result.resultCode == android.app.Activity.RESULT_OK) vm.loginFinished(site)
-            else vm.dismissLogin()
+            else if (site != null) vm.dismissLogin(site)
         }
     }
-    val site = siteName?.let(Site::valueOf) ?: return
-    if (site == Site.YOUTUBE) {
-        AlertDialog(onDismissRequest=vm::dismissLogin, title={Text("YouTube 需要登录")},
+    val prompt=current ?: return
+    val site=prompt.site
+    if (prompt.optional) {
+        AlertDialog(onDismissRequest={vm.dismissLogin(site)},title={Text("X 未返回视频")},
+            text={Column { Text("你可以查看原帖，或使用有观看权限的 X 账号重试这条链接。")
+                TextButton(onClick={openXPost(context,prompt.source,vm)}) { Text("查看原帖") }
+            }},
+            confirmButton={TextButton(onClick={vm.showLogin(prompt.source)}){Text("用 X 账号重试")}},
+            dismissButton={TextButton(onClick={vm.dismissLogin(site)}){Text("稍后")}})
+    } else if (site == Site.YOUTUBE) {
+        AlertDialog(onDismissRequest={vm.dismissLogin(site)}, title={Text("YouTube 需要登录")},
             text={Text("YouTube 限制应用内登录。导入你在浏览器中导出的 YouTube Cookie 文件，飞羽会继续刚才的任务。")},
             confirmButton={TextButton(onClick={launched=site.name;picker.launch(arrayOf("text/*","application/octet-stream"))}){Text("导入并继续")}},
-            dismissButton={TextButton(onClick=vm::dismissLogin){Text("稍后")}})
+            dismissButton={TextButton(onClick={vm.dismissLogin(site)}){Text("稍后")}})
     } else {
-        LaunchedEffect(site) {
+        LaunchedEffect(prompt,launched) {
             lifecycle.withResumed {
-                if (launched == null) {
+                if (launched == null && vm.loginPrompt.value==prompt) {
                     launched = site.name
-                    login.launch(Intent(context,SiteSessionActivity::class.java).putExtra("site", site.name).putExtra("continue", true))
+                    login.launch(Intent(context,SiteSessionActivity::class.java).putExtra("site", site.name).putExtra("source",prompt.source).putExtra("continue", true))
                 }
             }
         }
@@ -104,6 +112,7 @@ private val Blue=Color(0xFF3970DC)
 @Composable private fun DownloadPage(vm:MainViewModel){
     val text by vm.text.collectAsStateWithLifecycle();val quality by vm.quality.collectAsStateWithLifecycle()
     val info by vm.preview.collectAsStateWithLifecycle()
+    val xPost by vm.xPreviewPost.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle();val ready by vm.ready.collectAsStateWithLifecycle()
     val context=androidx.compose.ui.platform.LocalContext.current
     val clipboard=androidx.compose.ui.platform.LocalClipboardManager.current
@@ -115,9 +124,18 @@ private val Blue=Color(0xFF3970DC)
             Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically){Text("添加视频",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f));TextButton(onClick={clipboard.getText()?.let{vm.setInput(it.text)}}){Text("粘贴")}}
                 OutlinedTextField(value=text,onValueChange=vm::setInput,placeholder={Text("粘贴视频链接或微信分享链接\n多个链接可一起添加")},modifier=Modifier.fillMaxWidth().heightIn(min=138.dp),shape=RoundedCornerShape(12.dp),label={Text("视频链接或分享文案")})
+                val sites=remember(text) { ShareLinks.detectedSites(text) }
+                if (sites.isNotEmpty()) {
+                    Text("已识别 " + sites.joinToString("、") { it.label }, style=MaterialTheme.typography.bodySmall,
+                        color=MaterialTheme.colorScheme.primary)
+                }
                 if (text.contains("weixin.qq.com/sph/", ignoreCase = true)) {
                     Text("点击解析或下载时，若微信页面未提供视频地址，飞羽会把视频号公开短链接发给求原图（ynvan.com）解析。", style = MaterialTheme.typography.bodySmall)
                 }
+                xPost?.let { url -> Row {
+                    TextButton(onClick={openXPost(context,url,vm)}) { Text("查看原帖") }
+                    TextButton(onClick={vm.showLogin(url)}) { Text("用 X 账号重试") }
+                } }
                 Text("下载画质",style=MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.horizontalScroll(rememberScrollState())){Quality.entries.forEach{q->FilterChip(selected=quality==q,onClick={vm.quality.value=q},label={Text(q.label)})}}
                 Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
@@ -165,6 +183,12 @@ private val Blue=Color(0xFF3970DC)
                     Text("${bytes(task.bytes)}"+(task.total?.let{" / ${bytes(it)}"} ?: "")+(task.speed?.let{" · ${bytes(it.toLong())}/s"} ?: "")+(task.eta?.let{" · 剩余 ${duration(it.toDouble())}"} ?: ""),style=MaterialTheme.typography.bodySmall)
                 }
                 task.error?.let{Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
+                if (task.error==X_MEDIA_MESSAGE && isXPost(task.source)) {
+                    Row {
+                        TextButton(onClick={openXPost(context,task.source,vm)}) { Text("查看 X 原帖") }
+                        if(task.status==TaskState.FAILED) TextButton(onClick={vm.reauthorizeX(task)}) { Text("更换 X 账号并重试") }
+                    }
+                }
                 if (task.status == TaskState.FAILED && io.feather.videodownloader.android.web.isWeChatShare(task.source)) {
                     TextButton(onClick = {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(task.source))) }
@@ -174,8 +198,8 @@ private val Blue=Color(0xFF3970DC)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     when {
                         task.status.active || task.status==TaskState.QUEUED -> TextButton(onClick={vm.cancel(task)}){Text("取消")}
-                        task.status==TaskState.WAITING_LOGIN -> credentialSite(task.source)?.let { site ->
-                            TextButton(onClick={vm.showLogin(site)}){Text(if(site==Site.YOUTUBE) "导入并继续" else "登录并继续")}
+                        task.status.awaitsLogin -> credentialSite(task.source)?.let { site ->
+                            TextButton(onClick={vm.showLogin(task.source)}){Text(if(site==Site.YOUTUBE) "导入并继续" else "登录并继续")}
                         }
                         task.status==TaskState.COMPLETED -> {
                             TextButton(onClick={openMedia(context,task,false)}){Text("打开")};TextButton(onClick={openMedia(context,task,true)}){Text("分享")}
@@ -200,7 +224,7 @@ private val Blue=Color(0xFF3970DC)
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(18.dp)){
         item{Text("设置",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)}
         item{Card{Row(Modifier.fillMaxWidth().padding(18.dp),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("允许移动网络下载",style=MaterialTheme.typography.titleSmall);Text("关闭时仅使用非计费网络",style=MaterialTheme.typography.bodySmall)};Switch(checked=mobile,onCheckedChange=vm::mobile)}}}
-        item{Text("网站登录状态",style=MaterialTheme.typography.titleMedium);Text("飞羽先尝试公开访问。网站要求登录时，会自动使用你为该网站保存的登录状态。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        item{Text("网站登录状态",style=MaterialTheme.typography.titleMedium);Text("飞羽会按链接使用对应网站最近确认的登录状态。尚未登录的网站会先尝试公开访问。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         items(Site.entries.filter { it!=Site.WECHAT }){site->Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)){
             Column(Modifier.fillMaxWidth().padding(14.dp)){
                 Text(site.label,style=MaterialTheme.typography.titleSmall)
@@ -214,6 +238,10 @@ private val Blue=Color(0xFF3970DC)
         item{OutlinedButton(onClick={vault.clearWebSessions();context.startActivity(Intent(context,SiteSessionActivity::class.java).putExtra("site",Site.BILIBILI.name).putExtra("clear",true))},modifier=Modifier.fillMaxWidth()){Text("退出全部网页登录会话")}}
         item{HorizontalDivider();Spacer(Modifier.height(18.dp));Text("飞羽下载 ${BuildConfig.VERSION_NAME}",style=MaterialTheme.typography.titleMedium);Text("Android 内部测试版 · GPL-3.0\n运行时 ${BuildConfig.RUNTIME_VERSION}\n字幕、直播和播放列表将在后续版本评估。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
     }
+}
+private fun openXPost(context:Context,url:String,vm:MainViewModel) {
+    if (credentialSite(url)==Site.X) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
+        .onFailure { vm.message.value="没有可打开原帖的应用。" }
 }
 private fun openMedia(context:Context,task:DownloadTask,share:Boolean){
     val uri=task.outputUri?.let(Uri::parse) ?: return

@@ -72,6 +72,28 @@ class NativeRuntime(private val context: Context) {
             root.parentFile?.listFiles()?.filter{it.isDirectory && it.name.startsWith("runtime-") && it!=root && it!=stage}?.forEach{it.deleteRecursively()}
         } finally { stage.deleteRecursively() }
     }
+    @Synchronized fun xPostPluginArgs(url:String):List<String> {
+        if (!io.feather.videodownloader.android.core.isXPost(url)) return emptyList()
+        val relative="feiyu/yt_dlp_plugins/extractor/x_visibility.py"
+        val bytes=context.assets.open("yt-dlp-plugins/$relative").use { it.readBytes() }
+        val hash=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val parent=File(context.codeCacheDir,"feiyu-x-plugin-$hash")
+        val script=File(parent,relative)
+        if (!script.isFile) {
+            check(script.parentFile!!.mkdirs() || script.parentFile!!.isDirectory)
+            val temp=File.createTempFile("bundled-", ".tmp",script.parentFile!!)
+            try {
+                temp.writeBytes(bytes)
+                Os.chmod(temp.path,0x100) // Owner read only.
+                check(temp.renameTo(script)) { "无法安装随包 X 解析组件。" }
+                generateSequence(script.parentFile) { if (it==parent) null else it.parentFile }
+                    .forEach { Os.chmod(it.path,0x140) } // Owner read and search only.
+            } finally { temp.delete() }
+        }
+        check(sha256(script)==hash) { "随包 X 解析组件校验失败，请重新安装飞羽。" }
+        return listOf("--no-plugin-dirs","--plugin-dirs",parent.path)
+    }
+
     private fun environment(): Map<String,String> = mutableMapOf(
         "LD_LIBRARY_PATH" to "${root}/python/usr/lib:${root}/ffmpeg/usr/lib:${native}",
         "PYTHONHOME" to "$root/python/usr", "HOME" to root.path,
@@ -157,8 +179,17 @@ class NativeRuntime(private val context: Context) {
             val result = out.get(5,TimeUnit.SECONDS); val errors = err.get(5,TimeUnit.SECONDS)
             ensureActive(); failure.get()?.let { throw it }
             if (process.exitValue() != 0) {
+                if (tool == null && "--plugin-dirs" in arguments) {
+                    io.feather.videodownloader.android.core.xVisibilityFailure(errors)?.let { throw it }
+                }
+                if (tool == null && io.feather.videodownloader.android.core.twitterMediaUnavailable(errors)) {
+                    throw io.feather.videodownloader.android.core.XMediaUnavailable()
+                }
                 if (tool == null && io.feather.videodownloader.android.core.explicitLoginError(errors)) {
                     throw io.feather.videodownloader.android.core.SiteRequiresLogin()
+                }
+                if (tool == null && errors.lineSequence().any { it.startsWith("ERROR:") && it.contains("Unsupported URL:",true) }) {
+                    throw io.feather.videodownloader.android.core.UnsupportedVideoLink()
                 }
                 error(io.feather.videodownloader.android.core.readableError(errors))
             }

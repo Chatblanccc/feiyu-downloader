@@ -44,7 +44,7 @@ class DownloadEngine(private val context: Context, val runtime: NativeRuntime = 
                     try {kuaishou(url){c->if(c==null)httpRequests.remove(id)else httpRequests[id]=c}}
                     catch(e:Exception){if(e is CancellationException)throw e;KuaishouWebAdapter.resolve(url){c->if(c==null)httpRequests.remove(id)else httpRequests[id]=c}}
                 }
-                else runtime.run(id,listOf("--dump-single-json","--skip-download") + authArgs(cookie) + listOf("--",url),work,true)
+                else runtime.run(id,listOf("--dump-single-json","--skip-download") + runtime.xPostPluginArgs(url) + authArgs(cookie) + listOf("--",url),work,true)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (Site.from(url)==Site.DOUYIN && cookie==null) {

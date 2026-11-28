@@ -1,10 +1,10 @@
 name: Android CI
 on:
   pull_request:
-    paths: ['AndroidDownloader/**', '.github/workflows/android-ci.yml']
+    paths: ['AndroidDownloader/**', 'Shared/yt-dlp-plugins/**', '.github/workflows/android-ci.yml']
   push:
     branches: [main]
-    paths: ['AndroidDownloader/**', '.github/workflows/android-ci.yml']
+    paths: ['AndroidDownloader/**', 'Shared/yt-dlp-plugins/**', '.github/workflows/android-ci.yml']
   workflow_dispatch:
 permissions:
   contents: read

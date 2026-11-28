@@ -46,20 +46,20 @@ public final class DownloadEngine: @unchecked Sendable {
         }
         let auth = try PreparedAuthentication(authentication, for: url)
         defer { auth.removeTemporaryFiles() }
-        let arguments = commonArguments + auth.arguments + ["--dump-single-json", "--skip-download", "--", url.absoluteString]
+        let arguments = commonArguments(for: url) + auth.arguments + ["--dump-single-json", "--skip-download", "--", url.absoluteString]
         do {
             let result = try await runner.run(command(arguments: arguments, timeout: 90), onOutput: { _ in })
-            try check(result)
+            try check(result, sourceURL: url)
             try Task.checkCancellation()
             return try autoreleasepool { try Self.decodeMetadata(result.stdout, sourceURL: url) }
         } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
             guard DouyinBrowserAdapter.supports(url) else { throw error }
-            // Public-page fallback uses a fresh, non-persistent system browser session.
+            // Keep an authorized Douyin session when switching extractors.
             do {
                 if let browserResolver { return try await browserResolver(url) }
-                return try await DouyinBrowserAdapter.resolve(url: url)
+                return try await DouyinBrowserAdapter.resolve(url: url, authentication: authentication)
             } catch let fallbackError {
                 try Task.checkCancellation()
                 if (error as? DownloadError)?.requiresSiteLogin == true { throw error }
@@ -111,7 +111,7 @@ public final class DownloadEngine: @unchecked Sendable {
         let outputTemplate = quality == .audio
             ? "%(title).180B [%(id)s] · 音频.%(ext)s"
             : "%(title).180B [%(id)s].%(ext)s"
-        var arguments = commonArguments + auth.arguments + [
+        var arguments = commonArguments(for: metadata.sourceURL) + auth.arguments + [
             "--no-simulate", "--quiet", "--newline", "--progress", "--progress-delta", "0.5",
             // Fetch independent HLS/DASH fragments in parallel. Ordinary HTTP files
             // keep the native downloader, and --continue retains partial downloads.
@@ -140,7 +140,7 @@ public final class DownloadEngine: @unchecked Sendable {
         let result = try await runner.run(command(arguments: arguments, timeout: safetyLimits.totalTimeout, isDownload: true)) { line in
             output.consume(line.line)
         }
-        try check(result)
+        try check(result, sourceURL: metadata.sourceURL)
         // A successful helper exit plus its verified after_move file is the
         // commit point. A later cancellation must not discard the saved result.
         guard let finalURL = output.finalFileURL,
@@ -153,9 +153,13 @@ public final class DownloadEngine: @unchecked Sendable {
         return DownloadResult(fileURL: finalURL)
     }
 
-    private var commonArguments: [String] {
-        var arguments = [
-            "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-playlist", "--playlist-items", "1",
+    private func commonArguments(for url: URL) -> [String] {
+        var arguments = ["--ignore-config", "--no-plugin-dirs"]
+        if LoginSite.isXPost(url), let directory = tools.xPluginDirectory {
+            arguments += ["--plugin-dirs", directory.path]
+        }
+        arguments += [
+            "--no-cache-dir", "--no-playlist", "--playlist-items", "1",
             "--socket-timeout", "30", "--retries", "3", "--fragment-retries", "3",
             "--ffmpeg-location", tools.ffmpeg.deletingLastPathComponent().path,
             "--no-js-runtimes"
@@ -192,9 +196,16 @@ public final class DownloadEngine: @unchecked Sendable {
         }
     }
 
-    private func check(_ result: ProcessResult) throws {
+    private func check(_ result: ProcessResult, sourceURL: URL) throws {
         if result.exitCode != 0 {
-            throw DownloadError.processFailed(result.exitCode, String(decoding: result.stderr, as: UTF8.self))
+            let detail = String(decoding: result.stderr, as: UTF8.self)
+            if LoginSite.isXPost(sourceURL), tools.xPluginDirectory != nil,
+               let primary = detail.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("ERROR:") }),
+               primary.range(of: #"^ERROR: \[twitter\+feiyu\] [0-9]+: FEIYU_X_(GUEST|ACCOUNT)_UNAVAILABLE$"#, options: .regularExpression) != nil {
+                if primary.hasSuffix("FEIYU_X_GUEST_UNAVAILABLE") { throw DownloadError.xGuestUnavailable }
+                if primary.hasSuffix("FEIYU_X_ACCOUNT_UNAVAILABLE") { throw DownloadError.xAccountUnavailable }
+            }
+            throw DownloadError.processFailed(result.exitCode, detail)
         }
     }
 

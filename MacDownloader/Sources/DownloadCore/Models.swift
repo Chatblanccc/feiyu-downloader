@@ -4,11 +4,13 @@ public struct ToolPaths: Sendable {
     public let ytDLP: URL
     public let ffmpeg: URL
     public let deno: URL?
+    public let xPluginDirectory: URL?
 
-    public init(ytDLP: URL, ffmpeg: URL, deno: URL? = nil) {
+    public init(ytDLP: URL, ffmpeg: URL, deno: URL? = nil, xPluginDirectory: URL? = nil) {
         self.ytDLP = ytDLP
         self.ffmpeg = ffmpeg
         self.deno = deno
+        self.xPluginDirectory = xPluginDirectory
     }
 }
 
@@ -149,6 +151,9 @@ public enum DownloadError: Error, LocalizedError, Sendable {
     case noURL
     case missingTool(String)
     case missingSiteCookies
+    case xGuestUnavailable
+    case xAccountUnavailable
+    case xLoginIncomplete
     case invalidCookieFile
     case timedOut
     case outputTooLarge
@@ -170,6 +175,9 @@ public enum DownloadError: Error, LocalizedError, Sendable {
         case .noURL: return "没有找到有效的视频链接。请粘贴 http 或 https 链接，或完整分享文案。"
         case .missingTool(let name): return "应用内的 \(name) 下载组件缺失或无法运行，请重新安装应用。"
         case .missingSiteCookies: return "没有找到该网站有效的登录数据，请先在网站完成登录，或导入该网站的 Cookie 文件。"
+        case .xGuestUnavailable: return "X 没有向游客显示这条帖子。请用能查看原帖的 X 账号登录后重试。"
+        case .xAccountUnavailable: return "X 没有向当前账号显示这条帖子。请在 X 确认该账号能否查看原帖及视频。"
+        case .xLoginIncomplete: return "尚未完成 X 账号登录。请在 X 官网完成登录和验证，再点「登录后继续」，或导入已登录 X 账号的 Cookie 文件。"
         case .invalidCookieFile: return "所选 Cookie 文件无法读取。请选择 Netscape 格式的文本文件。"
         case .timedOut: return "操作等待过久，已停止。请检查网络后重试。"
         case .outputTooLarge: return "平台返回的数据过大，已停止本次操作。"
@@ -196,8 +204,21 @@ public enum DownloadError: Error, LocalizedError, Sendable {
     }
 
     public var requiresSiteLogin: Bool {
+        if case .xGuestUnavailable = self { return true }
         guard case .processFailed(_, let detail) = self else { return false }
         return Self.indicatesLogin(Self.normalizedFailure(detail))
+    }
+
+    public var hasAmbiguousXMedia: Bool {
+        guard case .processFailed(_, let detail) = self else { return false }
+        return Self.ambiguousXMedia(Self.normalizedFailure(detail))
+    }
+
+    private static func ambiguousXMedia(_ message: String) -> Bool {
+        // Match the extractor's actual terminal messages. A generic unavailability, deleted post,
+        // permission error or rate limit must not offer an account-based retry.
+        message.range(of: #"\[twitter(?:\+feiyu)?\]\s+(?:[^:\s]+:\s*)?(?:no video could be found in this tweet|video #\d+ is unavailable)[.!]?\s*$"#,
+                      options: .regularExpression) != nil
     }
 
     private static func indicatesLogin(_ message: String) -> Bool {
@@ -220,9 +241,10 @@ public enum DownloadError: Error, LocalizedError, Sendable {
             explanation = "暂时无法解析这个平台或链接，请换用视频详情页链接。"
         } else if lower.contains("requested format is not available") {
             explanation = "视频没有所选清晰度，请选择最佳画质后重试。"
-        } else if lower.contains("[twitter]"),
-                  (lower.contains("no video could be found in this tweet") || lower.range(of: #"video #\d+ is unavailable"#, options: .regularExpression) != nil) {
+        } else if ambiguousXMedia(lower) {
             explanation = xMediaVisibilityMessage
+        } else if (lower.contains("[twitter]") || lower.contains("[twitter+feiyu]")) && containsAny(["does not contain a video", "doesn't contain a video", "contains no video"]) {
+            explanation = "这条 X 帖子没有视频可下载。"
         } else if containsAny(["not available in your country", "not made available in your country", "not available in your region", "not available from your location", "blocked in your country", "geo-restricted", "geoblocked"]) {
             explanation = "平台明确限制了当前地区的访问，暂时无法下载这个视频。"
         } else if containsAny(["private video", "video is private", "tweet is private", "protected tweet", "protected account", "only available to subscribers", "members-only", "only available for registered users"]) {

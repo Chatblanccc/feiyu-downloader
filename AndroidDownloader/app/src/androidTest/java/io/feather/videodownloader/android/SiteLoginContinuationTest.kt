@@ -72,6 +72,52 @@ class SiteLoginContinuationTest {
             assertFalse(earlier.contains("api.bilibili.com\tFALSE\t/\tTRUE\t0\tpage_only"))
             vault.approveWebSession(site) { "fixture=second-confirmed" }
             assertEquals("session",vault.preferredSource(site))
+            val douyin=File(fixture,"douyin.txt").apply {
+                writeText("# Netscape HTTP Cookie File\n.douyin.com\tTRUE\t/\tTRUE\t0\tfixture\tdouyin-test\n")
+            }
+            vault.import(Site.DOUYIN,Uri.fromFile(douyin))
+            val sites=listOf("https://b23.tv/first","https://v.douyin.com/second","https://www.bilibili.com/video/third")
+            val captured=sites.mapIndexed { index, url -> withSiteAuthentication(url,"auto",vault::preferredSource) { mode ->
+                val scoped=credentialSite(url)!!
+                val copy=requireNotNull(vault.snapshot(scoped,mode,"mix-$index")).readText()
+                if(scoped==Site.DOUYIN) { assertTrue(copy.contains("douyin-test"));assertFalse(copy.contains("second-confirmed")) }
+                else { assertTrue(copy.contains("second-confirmed"));assertFalse(copy.contains("douyin-test")) }
+                mode
+            } }
+            assertEquals(listOf("session","file","session"),captured)
+            val originalX=DownloadTask(source="https://x.com/example/status/12345",state=TaskState.WAITING_X_MEDIA.name)
+            dao.put(originalX)
+            assertTrue(dao.resumeLoginTasks(Site.DOUYIN).isEmpty())
+            assertEquals(listOf(originalX.id),dao.resumeLoginTasks(Site.X))
+            assertEquals(originalX.source,dao.get(originalX.id)?.source)
+            vault.approveWebSession(Site.X) { url ->
+                if (url=="https://api.x.com/") "auth_token=synthetic-previous" else "guest_id=visitor"
+            }
+            val guest=runCatching { vault.approveWebSession(Site.X) { "guest_id=visitor" } }
+            assertTrue(guest.isFailure)
+            val wrongScope=File(fixture,"wrong-scope.txt").apply {
+                writeText("# Netscape HTTP Cookie File\nx.com\tFALSE\t/\tTRUE\t0\tauth_token\thost-only\n")
+            }
+            assertTrue(runCatching { vault.import(Site.X,Uri.fromFile(wrongScope)) }.isFailure)
+            assertEquals("session",vault.preferredSource(Site.X))
+            assertTrue(requireNotNull(vault.snapshot(Site.X,"session","retained")).readText().contains("synthetic-previous"))
+            val pendingOriginal=DownloadTask(source="https://x.com/test/status/54321",state=TaskState.WAITING_LOGIN.name)
+            dao.put(pendingOriginal)
+            // Synthetic guest and account responses exercise the same retry logic used by the queue.
+            val xGrant=File(fixture,"x-confirmed.txt").apply {
+                writeText("# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\tsynthetic-approved\n")
+            }
+            vault.import(Site.X,Uri.fromFile(xGrant))
+            assertEquals(listOf(pendingOriginal.id),dao.resumeLoginTasks(Site.X))
+            val original=requireNotNull(dao.get(pendingOriginal.id))
+            assertEquals(pendingOriginal.source,original.source)
+            val authorized=withSiteAuthentication(original.source,original.authentication,vault::preferredSource) { mode ->
+                val scoped=requireNotNull(vault.snapshot(Site.X,mode,original.id))
+                assertTrue(scoped.readText().contains("synthetic-approved"))
+                assertFalse(scoped.readText().contains("synthetic-previous"))
+                "video-fixture"
+            }
+            assertEquals("video-fixture",authorized)
             vault.clearWebSessions()
             assertEquals("file",vault.preferredSource(site))
         } finally {

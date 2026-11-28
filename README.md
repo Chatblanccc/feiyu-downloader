@@ -6,15 +6,15 @@
 
 | 版本 | 技术 | 系统要求 | 说明 |
 | --- | --- | --- | --- |
-| [macOS 0.5.8](MacDownloader/README.md) | SwiftUI / Foundation | Apple Silicon，macOS 13+，字幕需要 macOS 26+ | build 20，下载视频、翻译与字幕导出 |
-| [Windows 0.4.4](WindowsDownloader/README.md) | Electron / Node.js | Windows 10/11 x64 | 使用本地语音识别与翻译模型 |
-| [Android 0.1.0-alpha05](AndroidDownloader/README.md) | Kotlin / Jetpack Compose | Android 10+，ARM64 | versionCode 5，下载功能内测版 |
+| [macOS 0.5.9](MacDownloader/README.md) | SwiftUI / Foundation | Apple Silicon，macOS 13+，字幕需要 macOS 26+ | build 21，下载视频、翻译与字幕导出 |
+| [Windows 0.4.5](WindowsDownloader/README.md) | Electron / Node.js | Windows 10/11 x64 | 使用本地语音识别与翻译模型 |
+| [Android 0.1.0-alpha06](AndroidDownloader/README.md) | Kotlin / Jetpack Compose | Android 10+，ARM64 | versionCode 6，下载功能内测版 |
 
 - 支持粘贴视频链接或完整分享文案，选择画质和保存位置。Mac 版支持微信公众号文章中首段可用的原生视频及页面提供的清晰度。从微信视频号的分享菜单复制作品链接，在飞羽中粘贴并添加下载。微信页面只返回封面时，飞羽会将公开短链接提交给求原图（ynvan.com）解析，再从腾讯媒体地址下载。
 - 下载任务、进度、取消与重试；完成时核对实际输出文件。
 - 生成 SRT、可开关字幕轨或直接显示在画面中的字幕。
 - 可调整字幕字号、颜色与位置。
-- 粘贴链接后，飞羽先尝试公开下载。网站明确要求登录时，飞羽会使用你此前为该网站授权的账号。首次登录或授权失效时，按提示完成登录即可继续原任务。可以在设置中管理各网站的授权。
+- 粘贴链接后，飞羽按每条链接识别网站，预览和下载自动使用该网站已授权的账号。没有授权时先尝试公开访问。遇到登录要求，或 X 对游客隐藏了整条帖子的内容时，飞羽会打开对应网站，完成登录后继续原任务。同一批链接可以来自不同网站。
 
 各网站能否下载取决于内容权限、网站变化和网络环境，不保证所有链接可用。请仅下载自己拥有或已获得许可的内容，并遵守网站条款。
 
@@ -22,11 +22,11 @@
 
 本地交付目录 `outputs` 每个平台保留一份已验收安装包和对应源码包。可用目录中的 `SHA256SUMS.txt` 核对文件。
 
-- **macOS** `releases/v0.5.8/FeiyuDownload-0.5.8-macOS-arm64.dmg`
-- **Windows** `Windows/FeiyuDownload-0.4.4-Windows-x64-Setup.exe`
-- **Android** `android/FeiyuDownload-0.1.0-alpha05-Android-arm64.apk`
+- **macOS** `releases/v0.5.9/FeiyuDownload-0.5.9-macOS-arm64.dmg`
+- **Windows** `Windows/FeiyuDownload-0.4.5-Windows-x64-Setup.exe`
+- **Android** `android/FeiyuDownload-0.1.0-alpha06-Android-arm64.apk`
 
-GitHub 上的安装包、对应源码和校验清单按平台发布。打开 [macOS 0.5.8](https://github.com/Chatblanccc/feiyu-downloader/releases/tag/v0.5.8)、[Windows 0.4.4](https://github.com/Chatblanccc/feiyu-downloader/releases/tag/v0.4.4) 或 [Android 0.1.0-alpha05](https://github.com/Chatblanccc/feiyu-downloader/releases/tag/android-v0.1.0-alpha05)，在页面的 Assets 中选择安装包。
+GitHub 上的安装包、对应源码和校验清单按平台发布。打开 [macOS 0.5.9](https://github.com/Chatblanccc/feiyu-downloader/releases/tag/v0.5.9)、[Windows 0.4.5](https://github.com/Chatblanccc/feiyu-downloader/releases/tag/v0.4.5) 或 [Android 0.1.0-alpha06](https://github.com/Chatblanccc/feiyu-downloader/releases/tag/android-v0.1.0-alpha06)，在页面的 Assets 中选择安装包。
 
 ## 检查更新
 

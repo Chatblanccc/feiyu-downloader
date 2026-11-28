@@ -8,6 +8,7 @@ import json
 import plistlib
 import shutil
 import subprocess
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = ROOT / "MacDownloader"
@@ -17,12 +18,13 @@ APP = OUTPUT / "飞羽下载.app"
 RELEASE = json.loads((PROJECT / "Release.json").read_text())
 VERSION = RELEASE["version"]
 UPDATE_FEED = "https://raw.githubusercontent.com/Chatblanccc/feiyu-downloader/main/updates/macos/appcast.xml"
+X_PLUGIN = ROOT / "Shared/yt-dlp-plugins/feiyu/yt_dlp_plugins/extractor/x_visibility.py"
 
 def run(*args, **kwargs):
     subprocess.run([str(a) for a in args], check=True, **kwargs)
 
 def source_files():
-    return [ROOT / "Shared" / "wechat-media.js"] + [path for path in sorted(PROJECT.rglob("*")) if path.is_file() and
+    return [ROOT / "Shared" / "wechat-media.js", X_PLUGIN] + [path for path in sorted(PROJECT.rglob("*")) if path.is_file() and
             not any(part in {".build", ".swiftpm", "Validation", "__pycache__", ".DS_Store"}
                     for part in path.relative_to(PROJECT).parts)]
 
@@ -102,6 +104,13 @@ def main():
         shutil.copy2(VENDOR / name, tools / name)
         (tools / name).chmod(0o755)
     shutil.copy2(ROOT / "Shared" / "wechat-media.js", resources / "wechat-media.js")
+    # A ZIP plugin is read-only to Python, so importing it cannot create bytecode inside the signed app.
+    plugins = resources / "yt-dlp-plugins"
+    plugins.mkdir()
+    with zipfile.ZipFile(plugins / "feiyu.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for directory in ["yt_dlp_plugins/", "yt_dlp_plugins/extractor/"]:
+            archive.writestr(directory, "")
+        archive.write(X_PLUGIN, "yt_dlp_plugins/extractor/x_visibility.py")
     shutil.copy2(PROJECT / "Resources" / "BrandIcon.png", resources / "BrandIcon.png")
     shutil.copytree(VENDOR / "licenses", resources / "Licenses")
     sparkle_license = PROJECT / ".build" / "artifacts" / "sparkle" / "Sparkle" / "LICENSE"

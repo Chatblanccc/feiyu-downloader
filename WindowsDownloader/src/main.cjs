@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { FeatherController, message } = require('./controller.cjs');
-const { runProcess } = require('./core');
+const { runProcess, prepareAuthentication } = require('./core');
 const { loginSite } = require('./core/site');
 const { createSiteSession, siteURL } = require('./site-session.cjs');
 const { UpdateService, applicationBusy } = require('./update-service.cjs');
@@ -18,12 +18,13 @@ let window, controller, siteSession, updates, closing = false, shutdownDone = fa
 const selectedPaths = new Set();
 const root = path.resolve(__dirname, '..');
 function tools() {
+  const pluginDirectory = app.isPackaged ? path.join(process.resourcesPath,'yt-dlp-plugins') : path.resolve(root,'../Shared/yt-dlp-plugins');
   if (process.platform === 'darwin' && !app.isPackaged) {
     const dir = path.resolve(root, '../work/vendor');
-    return { ytDlp: path.join(dir,'yt-dlp'), ffmpeg: path.join(dir,'ffmpeg'), ffprobe: path.join(dir,'ffprobe'), deno: path.join(dir,'deno'), whisper: process.env.FEATHER_WHISPER || path.resolve(root,'../work/windows-validation/whisper-build/bin/whisper-cli'), node: process.execPath };
+    return { pluginDirectory, ytDlp: path.join(dir,'yt-dlp'), ffmpeg: path.join(dir,'ffmpeg'), ffprobe: path.join(dir,'ffprobe'), deno: path.join(dir,'deno'), whisper: process.env.FEATHER_WHISPER || path.resolve(root,'../work/windows-validation/whisper-build/bin/whisper-cli'), node: process.execPath };
   }
   const dir = app.isPackaged ? path.join(process.resourcesPath, 'tools') : path.join(root, 'vendor/win-x64');
-  return { ytDlp: path.join(dir,'yt-dlp.exe'), ffmpeg: path.join(dir,'ffmpeg.exe'), ffprobe: path.join(dir,'ffprobe.exe'), deno: path.join(dir,'deno.exe'), whisper: path.join(dir,'whisper','whisper-cli.exe'), fonts: path.join(dir,'fonts'), node: process.execPath };
+  return { pluginDirectory, ytDlp: path.join(dir,'yt-dlp.exe'), ffmpeg: path.join(dir,'ffmpeg.exe'), ffprobe: path.join(dir,'ffprobe.exe'), deno: path.join(dir,'deno.exe'), whisper: path.join(dir,'whisper','whisper-cli.exe'), fonts: path.join(dir,'fonts'), node: process.execPath };
 }
 async function shutdown(reason) {
   if (closing) return; closing = true; updates?.cancelForShutdown(); clearInterval(heartbeatTimer); clearTimeout(emitTimer);
@@ -109,6 +110,7 @@ app.whenReady().then(async () => {
   controller.on('change', sendState);
   ipcMain.on('feather:heartbeat-reply', event => { if (window && event.sender === window.webContents) lastHeartbeat = Date.now(); });
   call('getState', snapshot);
+  call('setComposerText', text => controller.setComposerText(text));
   call('checkUpdate', () => updates.check()); call('downloadUpdate', () => updates.download());
   call('cancelUpdate', () => updates.cancel()); call('installUpdate', () => updates.install());
   call('openWeChatShare', async value => {
@@ -128,7 +130,12 @@ app.whenReady().then(async () => {
     if(mode==='file') {
       const file=await pick(['openFile'],[{name:'Cookie 文本',extensions:['txt','cookies']}]);
       if(!file) return false;
-      await controller.finishLogin(url,{type:'file',path:file}); return true;
+      const source={type:'file',path:file};
+      if (loginSite(url)==='x.com') {
+        const validated=await prepareAuthentication(source,{sourceURL:url});
+        await validated.cleanup();
+      }
+      await controller.finishLogin(url,source); return true;
     }
     throw new Error('请选择有效来源。');
   });

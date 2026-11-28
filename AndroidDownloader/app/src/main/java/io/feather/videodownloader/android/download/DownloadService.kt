@@ -127,7 +127,7 @@ class DownloadService : Service() {
             withContext(NonCancellable) {
                 if(dao.get(task.id)?.status!=TaskState.COMPLETED) {
                     val cancelled=e is CancellationException
-                    dao.put(record.copy(state=(if(stoppedReason!=null)TaskState.INTERRUPTED else if(cancelled)TaskState.CANCELLED else if(e is LoginNeeded)TaskState.WAITING_LOGIN else TaskState.FAILED).name,
+                    dao.put(record.copy(state=(if(stoppedReason!=null)TaskState.INTERRUPTED else if(cancelled)TaskState.CANCELLED else if(e is LoginNeeded && e.optional)TaskState.WAITING_X_MEDIA else if(e is LoginNeeded)TaskState.WAITING_LOGIN else TaskState.FAILED).name,
                         pendingUri=null,error=stoppedReason ?: if(cancelled)null else readableError(e.message ?: "下载失败"),speed=null,eta=null,updatedAt=System.currentTimeMillis()))
                 }
             }

@@ -5,7 +5,8 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const crypto = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
-const { loginSite } = require('./core/site');
+const { wechatSite } = require('./wechat.cjs');
+const { loginSite, siteName } = require('./core/site');
 const { DownloadManager, DownloadError, authentication, parseShareLinks, atomicJSON } = require('./core');
 const ACTIVE = new Set(['preparing', 'running']);
 const DEFAULT_STYLE = { fontScale: 1, colorHex: 'FFFFFF', position: 'bottom' };
@@ -29,7 +30,7 @@ class FeatherController extends EventEmitter {
     this.settings = { destination: downloadDirectory, quality: 'best', browser: 'none', cookiesFile: '', siteSources: Object.create(null), style: { ...DEFAULT_STYLE } };
     this.downloads = new DownloadManager({ tools, dataDirectory, downloadDirectory, environment, sessionAuthentication, sessionMetadata, anonymousMetadata, siteAuthentication: url => this.siteSource(url) });
     this.subtitleEngine = engine; this.subtitleTasks = []; this.subtitleProgress = null; this.models = { status: 'not-ready', progress: null, ready: false, error: null, languages: [] };
-    this.siteUpdates=new Map(); this.settingsWrites = Promise.resolve(); this.pendingPreview = null; this.previewResult = null; this.previewGeneration = 0; this.activeSubtitle = null; this.activePreparation = null; this.writeChain = Promise.resolve(); this.closing = false;
+    this.siteUpdates=new Map(); this.settingsWrites = Promise.resolve(); this.pendingPreview = null; this.previewURL = null; this.previewLogin = null; this.previewResult = null; this.previewGeneration = 0; this.activeSubtitle = null; this.activePreparation = null; this.writeChain = Promise.resolve(); this.closing = false;
     this.downloads.on('change', () => this.changed()); this.downloads.on('warning', error => { this.notice = message(error); this.changed(); });
   }
   async init() {
@@ -80,8 +81,24 @@ class FeatherController extends EventEmitter {
     this.settingsWrites = this.settingsWrites.catch(() => {}).then(() => atomicJSON(this.settingsFile, saved));
     await this.settingsWrites; await this.downloads.setOptions({ downloadDirectory: this.settings.destination, quality: this.settings.quality, authentication: {type:'auto'} }); this.changed(); return this.snapshot();
   }
+  setComposerText(text) {
+    const sites=new Map(), links=parseShareLinks(text);
+    if (this.previewURL && this.previewURL!==links[0]) {
+      this.previewGeneration++;
+      this.previewURL=null; this.pendingPreview=null; this.previewResult=null;
+      this.previewLogin?.abort(); this.downloads.cancelPreview(); this.changed();
+    }
+    for (const url of links) {
+      const site=loginSite(url);
+      const name=wechatSite(url) || siteName(site) || new URL(url).hostname;
+      const key=site || 'public:'+name;
+      if (!sites.has(key)) sites.set(key,{site,name,url,count:0});
+      sites.get(key).count++;
+    }
+    return {count:links.length, sites:[...sites.values()]};
+  }
   loginRequests() {
-    const waiting = this.downloads.tasks.filter(task => task.status==='waitingLogin')
+    const waiting = this.downloads.tasks.filter(task => task.status==='waitingLogin').reverse()
       .map(task => ({id:task.id, url:task.sourceURL, site:loginSite(task.sourceURL)}));
     if (this.pendingPreview) waiting.unshift(this.pendingPreview);
     return waiting;
@@ -115,9 +132,16 @@ class FeatherController extends EventEmitter {
     finally { if(this.siteUpdates.get(site)===update) this.siteUpdates.delete(site); }
   }
   async handleLogin(id, authorize) {
-    const request = this.loginRequests().find(row => row.id===id);
+    let request = this.loginRequests().find(row => row.id===id);
+    if (!request && authorize && await this.downloads.requestXLogin(id)) {
+      request = this.loginRequests().find(row => row.id===id);
+    }
     if (!request) return;
-    const confirmed = authorize ? await authorize(request.url) : false;
+    const previewLogin=request.id===this.pendingPreview?.id ? new AbortController() : null;
+    if (previewLogin) this.previewLogin=previewLogin;
+    let confirmed;
+    try { confirmed = authorize ? await authorize(request.url,{signal:previewLogin?.signal}) : false; }
+    finally { if (this.previewLogin===previewLogin) this.previewLogin=null; }
     if (this.closing) return;
     const waiting = this.loginRequests().filter(row => row.site===request.site);
     // A cancelled or replaced operation cannot grant access while its window was open.
@@ -126,6 +150,7 @@ class FeatherController extends EventEmitter {
       return;
     }
     await this.finishLogin(request.url, confirmed, waiting);
+    return !!confirmed;
   }
   async finishLogin(url, confirmed, waiting = this.loginRequests().filter(row => row.site===loginSite(url))) {
     if (confirmed) await this.setSiteSource(url, confirmed);
@@ -143,19 +168,26 @@ class FeatherController extends EventEmitter {
     this.changed();
   }
   async preview({ text = '' } = {}, resumed = false) {
-    const generation = ++this.previewGeneration; this.previewResult = null; this.pendingPreview = null; this.changed();
+    const [url]=parseShareLinks(text);
+    const generation = ++this.previewGeneration; this.previewURL=url; this.previewResult = null; this.pendingPreview = null; this.changed();
     try {
-      const result = await this.downloads.preview(text, { authentication: {type:'auto'} });
+      if (!url) throw new DownloadError('noURL');
+      const result = await this.downloads.preview(url, { authentication: {type:'auto'} });
       if (generation === this.previewGeneration) {
         const { title, duration, extractor, availableHeights, isLive, id } = result;
         this.previewResult = { title, duration, extractor, availableHeights, isLive, id };
       }
     } catch (error) {
-      if (error.code!=='loginRequired' || generation!==this.previewGeneration) throw error;
-      if (resumed) throw new DownloadError('loginRejected');
+      if (generation!==this.previewGeneration) return null;
+      if (!['loginRequired','xAccountRetry'].includes(error.code)) {
+        this.previewResult={error:message(error)};
+        throw error;
+      }
+      const optional=error.code==='xAccountRetry';
+      if (resumed) throw new DownloadError(optional?'xMediaStillMissing':'loginRejected');
       const url=parseShareLinks(text)[0];
-      this.pendingPreview={id:'preview-'+generation,url,site:loginSite(url)};
-      this.previewResult={error:'等待登录该网站。'};
+      this.pendingPreview={id:'preview-'+generation,url,site:loginSite(url),optional};
+      this.previewResult=optional?{error:error.message,accountRetry:this.pendingPreview.id}:{error:'等待登录该网站。'};
     } finally { this.changed(); }
     return this.previewResult;
   }

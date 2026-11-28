@@ -21,7 +21,7 @@ function releaseDetails(info) {
 }
 function applicationBusy(controller, siteSession, pendingActivities = 0) {
   const downloads = controller?.downloads?.snapshot();
-  return !!(pendingActivities || downloads?.activeCount || downloads?.previewing || controller?.pendingPreview || downloads?.tasks?.some(task => !['completed', 'failed', 'cancelled', 'canceled', 'interrupted'].includes(task.status)) || controller?.activeSubtitle || controller?.activePreparation || siteSession?.isBusy());
+  return !!(pendingActivities || downloads?.activeCount || downloads?.previewing || (controller?.pendingPreview && !controller.pendingPreview.optional) || downloads?.tasks?.some(task => !['completed', 'failed', 'cancelled', 'canceled', 'interrupted'].includes(task.status)) || controller?.activeSubtitle || controller?.activePreparation || siteSession?.isBusy());
 }
 
 class UpdateService extends EventEmitter {

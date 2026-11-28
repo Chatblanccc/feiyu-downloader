@@ -1,7 +1,7 @@
 import AppKit
 import WebKit
 
-/// Public-page parsing has one shared slot, a fresh cookie-free session, and a fixed lifetime.
+/// Each resolver has a fresh WebKit store containing only this operation's Douyin authorization.
 public struct DouyinBrowserAdapter {
     private static let admission = DouyinBrowserAdmission()
 
@@ -12,7 +12,7 @@ public struct DouyinBrowserAdapter {
         return host == "v.douyin.com" || url.path.contains("/video/") || URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "modal_id" }) == true
     }
 
-    @MainActor public static func resolve(url: URL) async throws -> VideoMetadata {
+    @MainActor public static func resolve(url: URL, authentication: CookieSource = .none) async throws -> VideoMetadata {
         guard supports(url) else { throw DownloadError.invalidMetadata }
         let permit = UUID()
         try await admission.acquire(permit)
@@ -21,9 +21,34 @@ public struct DouyinBrowserAdapter {
         do { browserURL = try await canonicalBrowserURL(for: url) }
         catch { try Task.checkCancellation(); throw error }
         try Task.checkCancellation()
-        let session = DouyinBrowserSession(sourceURL: url, initialURL: browserURL)
+        let store = WKWebsiteDataStore.nonPersistent()
+        if case .site(let site, let data) = authentication {
+            guard site == .douyin, LoginSite.identify(url) == .douyin else { throw DownloadError.invalidCookieFile }
+            for cookie in try websiteCookies(data) {
+                try Task.checkCancellation()
+                await store.httpCookieStore.setCookie(cookie)
+            }
+        }
+        try Task.checkCancellation()
+        let session = DouyinBrowserSession(sourceURL: url, initialURL: browserURL, store: store)
         defer { withExtendedLifetime(session) {} }
         return try await session.resolve()
+    }
+
+    static func websiteCookies(_ data: String) throws -> [HTTPCookie] {
+        let lines = try LoginSite.douyin.scopedCookies(data).split(separator: "\n").dropFirst()
+        return lines.compactMap { row in
+            let httpOnly = row.hasPrefix("#HttpOnly_")
+            let fields = (httpOnly ? row.dropFirst(10) : row[...]).components(separatedBy: "\t")
+            let bare = String(fields[0].drop(while: { $0 == "." }))
+            guard let origin = URL(string: "https://" + bare), let expiry = Int64(fields[4]) else { return nil }
+            var props: [HTTPCookiePropertyKey: Any] = [.originURL: origin, .path: fields[2], .name: fields[5], .value: fields[6]]
+            if fields[1] == "TRUE" { props[.domain] = "." + bare }
+            if fields[3] == "TRUE" { props[.secure] = "TRUE" }
+            if httpOnly { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+            if expiry > 0 { props[.expires] = Date(timeIntervalSince1970: Double(expiry)) }
+            return HTTPCookie(properties: props)
+        }
     }
 
     @MainActor private static func canonicalBrowserURL(for url: URL) async throws -> URL {
@@ -94,6 +119,7 @@ private final class DouyinDeadlineState: @unchecked Sendable {
     private static var compiledRules: WKContentRuleList?
     private let sourceURL: URL
     private let initialURL: URL
+    private let store: WKWebsiteDataStore
     private let targetID: String
     private let deadlineState = DouyinDeadlineState()
     private var webView: WKWebView?
@@ -105,8 +131,9 @@ private final class DouyinDeadlineState: @unchecked Sendable {
     private var polls = 0
     private var targetDetail: [String: Any]?
 
-    init(sourceURL: URL, initialURL: URL) {
+    init(sourceURL: URL, initialURL: URL, store: WKWebsiteDataStore) {
         self.sourceURL = sourceURL; self.initialURL = initialURL
+        self.store = store
         self.targetID = Self.videoID(in: initialURL) ?? ""
         super.init()
     }
@@ -154,7 +181,7 @@ private final class DouyinDeadlineState: @unchecked Sendable {
         let observer = Self.observerScript.replacingOccurrences(of: "__FEATHER_TARGET__", with: targetID)
         controller.addUserScript(WKUserScript(source: observer, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = store
         configuration.userContentController = controller
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false

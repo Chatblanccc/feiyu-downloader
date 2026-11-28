@@ -69,10 +69,21 @@ public enum LoginSite: RawRepresentable, CaseIterable, Hashable, Sendable, Ident
             && (url.port == nil || url.port == 443) && url.host?.lowercased() == "accounts.google.com"
     }
 
+    public static func sites(in urls: [URL]) -> [LoginSite] {
+        var seen = Set<LoginSite>()
+        return urls.compactMap(identify).filter { seen.insert($0).inserted }
+    }
+
+    public static func isXPost(_ url: URL?) -> Bool {
+        guard let url, identify(url) == .x else { return false }
+        return url.path.range(of: #"/status(?:es)?/[0-9]+(?:/|$)"#, options: .regularExpression) != nil
+    }
+
     /// Validate even previously stored data. Keep Netscape host-only and HttpOnly flags.
     public func scopedCookies(_ text: String, now: Date = Date()) throws -> String {
         guard text.utf8.count <= 16 * 1024 * 1024 else { throw DownloadError.invalidCookieFile }
         var rows = ["# Netscape HTTP Cookie File"]
+        var hasXLogin = false
         let httpOnly = "#HttpOnly_"
         for raw in text.components(separatedBy: .newlines) {
             if raw.isEmpty || (raw.hasPrefix("#") && !raw.hasPrefix(httpOnly)) { continue }
@@ -86,6 +97,10 @@ public enum LoginSite: RawRepresentable, CaseIterable, Hashable, Sendable, Ident
             guard !bare.isEmpty, bare.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty }),
                   bare.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }),
                   owns(domain: bare) else { continue }
+            if self == .x, fields[5] == "auth_token", !fields[6].trimmingCharacters(in: .whitespaces).isEmpty,
+               Self.applies(domain: bare.lowercased(), subdomains: fields[1] == "TRUE", path: fields[2], toHost: "api.x.com", requestPath: "/1.1/") {
+                hasXLogin = true
+            }
             if case .host = self {
                 var exact = fields
                 exact[0] = (raw.hasPrefix(httpOnly) ? httpOnly : "") + bare
@@ -93,8 +108,14 @@ public enum LoginSite: RawRepresentable, CaseIterable, Hashable, Sendable, Ident
                 rows.append(exact.joined(separator: "\t"))
             } else { rows.append(raw) }
         }
+        if self == .x && !hasXLogin { throw DownloadError.xLoginIncomplete }
         guard rows.count > 1 else { throw DownloadError.missingSiteCookies }
         return rows.joined(separator: "\n") + "\n"
+    }
+
+    private static func applies(domain: String, subdomains: Bool, path: String, toHost host: String, requestPath: String) -> Bool {
+        (host == domain || (subdomains && host.hasSuffix("." + domain))) &&
+            (requestPath == path || requestPath.hasPrefix(path.hasSuffix("/") ? path : path + "/"))
     }
 
     /// Match the original cookie Domain and Path before sending it to a first-party API.
@@ -106,8 +127,7 @@ public enum LoginSite: RawRepresentable, CaseIterable, Hashable, Sendable, Ident
             let fields = raw.split(separator: "\t", omittingEmptySubsequences: false)
             let domain = fields[0].drop(while: { $0 == "." }).lowercased()
             let path = String(fields[2]), requestPath = url.path.isEmpty ? "/" : url.path
-            guard host == domain || (fields[1] == "TRUE" && host.hasSuffix("." + domain)),
-                  requestPath == path || requestPath.hasPrefix(path.hasSuffix("/") ? path : path + "/"),
+            guard Self.applies(domain: domain, subdomains: fields[1] == "TRUE", path: path, toHost: host, requestPath: requestPath),
                   fields[5].utf8.allSatisfy({ (33...126).contains($0) && !"()<>@,;:\\\"/[]?={} ".utf8.contains($0) }),
                   fields[6].utf8.allSatisfy({ (33...126).contains($0) && $0 != 34 && $0 != 44 && $0 != 59 && $0 != 92 }) else { return nil }
             return (path.count, fields[5] + "=" + fields[6])
@@ -117,21 +137,27 @@ public enum LoginSite: RawRepresentable, CaseIterable, Hashable, Sendable, Ident
     }
 }
 
-/// Each operation gets at most one stored-session retry and one interactive retry.
+/// Start with the authorization for this link. Offer one interactive retry on an explicit login challenge.
 public enum SiteLoginFlow {
-    public static func run<T>(url: URL?, wasGated: Bool = false,
+    public static func run<T>(url: URL?, wasGated: Bool = false, signInForXPost: Bool = false,
                               saved: (LoginSite) async throws -> String?,
                               request: (LoginSite, String?) async throws -> String,
                               operation: (CookieSource) async throws -> T) async throws -> (T, Bool) {
-        guard let site = LoginSite.identify(url) else { return (try await operation(.none), false) }
-        if !wasGated {
-            do { return (try await operation(.none), false) }
-            catch { guard (error as? DownloadError)?.requiresSiteLogin == true else { throw error } }
-        }
         try Task.checkCancellation()
-        let previous = try await saved(site)
-        if let previous {
-            do { return (try await operation(.site(site, previous)), true) }
+        guard let site = LoginSite.identify(url) else { return (try await operation(.none), false) }
+        let previous: String?
+        do { previous = try await saved(site) }
+        catch let storageError {
+            try Task.checkCancellation()
+            if wasGated || signInForXPost || storageError is CancellationError { throw storageError }
+            do { return (try await operation(.none), false) }
+            catch { throw (error as? DownloadError)?.requiresSiteLogin == true ? storageError : error }
+        }
+        let explicit = signInForXPost && LoginSite.isXPost(url)
+        if !explicit && (previous != nil || !wasGated) {
+            try Task.checkCancellation()
+            let source = previous.map { CookieSource.site(site, $0) } ?? .none
+            do { return (try await operation(source), previous != nil) }
             catch { guard (error as? DownloadError)?.requiresSiteLogin == true else { throw error } }
         }
         try Task.checkCancellation()

@@ -3,12 +3,16 @@
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { acceptsCookieDomain } = require('./site');
+const { loginSite, acceptsCookieDomain } = require('./site');
 
 const PROGRESS_PREFIX = '__FEATHER_PROGRESS__';
 const FINAL_PREFIX = '__FEATHER_FINAL__';
 const QUALITY_FORMATS = Object.freeze({best:'bv*+ba/b',p1080:'bv*[height<=1080]+ba/b[height<=1080]',p720:'bv*[height<=720]+ba/b[height<=720]',audio:'ba/b'});
 const MESSAGES = Object.freeze({
+  xGuestCookies:'没有检测到可用于 X 的账号登录状态。请在 X 登录后再授权，或选择该账号导出的 Cookie 文件。',
+  xAccountRetry:'X 没有返回这条帖子的可下载视频。请确认原帖包含视频，或使用有观看权限的 X 账号重试。',
+  xVisibilityDenied:'X 仍未向这个账号显示帖子内容。请在 X 中确认这个账号能否观看原帖。',
+  xMediaStillMissing:'使用 X 账号后仍未找到可下载视频。请确认原帖含有视频，并检查这个账号的观看权限。',
   loginRequired:'网站需要有效的登录状态。',
   loginRejected:'网站仍未允许访问。请在登录状态设置中检查账号及观看权限后重试。',
   noURL:'请粘贴视频链接，或包含链接的分享文案。',
@@ -35,11 +39,25 @@ const MESSAGES = Object.freeze({
 class DownloadError extends Error {
   constructor(code, message) { super(message || MESSAGES[code] || MESSAGES.generic); this.name='DownloadError'; this.code=code; }
 }
+function siteErrorText(detail) {
+  const lines=String(detail || '').split(/[\r\n]+/);
+  return (lines.filter(line=>/ERROR:/i.test(line)).at(-1)||'').replace(/https?:\/\/[^\s]+/gi,'').toLowerCase();
+}
+function fromTwitter(text) { return /\[twitter(?:\+feiyu)?\]/.test(text); }
+function xVisibilityFailure(detail) {
+  const final=String(detail || '').split(/[\r\n]+/).filter(line=>/ERROR:/i.test(line)).at(-1)?.trim();
+  const token=/^ERROR: \[twitter\+feiyu\] [0-9]+: FEIYU_X_(GUEST|ACCOUNT)_UNAVAILABLE$/.exec(final || '');
+  if (token) return token[1]==='GUEST' ? 'loginRequired' : 'xVisibilityDenied';
+  return null;
+}
+function uncertainXMedia(detail) {
+  const text=siteErrorText(detail);
+  return fromTwitter(text) && !/\b(?:403|404|429|suspended|deleted|removed)\b/.test(text) && /no video could be found in this tweet|video #\d+ is unavailable/.test(text);
+}
 function requiresSiteLogin(detail) {
-  const lines = String(detail || '').split(/[\r\n]+/);
-  const error = lines.filter(line => /ERROR:/i.test(line)).at(-1) || '';
-  const text = error.replace(/https?:\/\/[^\s]+/gi, '').toLowerCase();
-  if (/too many requests|\b429\b|not available in your (?:country|region)|removed|deleted|unsupported url|not necessarily logged in/.test(text)) return false;
+  const text=siteErrorText(detail);
+  if (/too many requests|\b(?:429|403)\b|rate limit|timed? out|not available in your (?:country|region)|removed|deleted|suspended|unsupported url|not necessarily logged in/.test(text)) return false;
+  if (fromTwitter(text) && /not authori[sz]ed to (?:see|view|access) (?:this |the )?(?:status|tweet|post)|only (?:approved|confirmed) followers/.test(text)) return true;
   return /\b(?:login required|login is required|requires login|requires authentication|authentication required|only available (?:to|for) (?:registered users|subscribers)|sign in to|log in to|log into an account|please (?:log in|sign in|login)|you (?:must|need to) (?:log in|sign in)|members[- ]only|private video|video is private|protected (?:account|tweet)|confirm your age|age.restricted|fresh cookies (?:are )?required|http error 401)\b/.test(text);
 }
 function readableFailure(detail) {
@@ -49,7 +67,10 @@ function readableFailure(detail) {
   const any = (...phrases) => phrases.some(s => text.includes(s));
   if (any('unsupported url','no suitable extractor')) return '暂时无法解析这个平台或链接，请换用视频详情页链接。';
   if (any('requested format is not available')) return '视频没有所选清晰度，请选择最佳画质后重试。';
-  if (text.includes('[twitter]') && (any('no video could be found in this tweet') || /video #\d+ is unavailable/.test(text))) return '未获取到这条 X 帖子的媒体信息，可能受登录或内容可见性限制。请确认原帖含有可播放的视频。';
+  if (uncertainXMedia(detail)) return MESSAGES.xAccountRetry;
+  if (fromTwitter(text) && /media #\d+ is not a video/.test(text)) return '这条 X 链接指定的媒体不是视频。';
+  if (fromTwitter(text) && /\b(?:deleted|removed)\b/.test(text)) return 'X 提示这条帖子已被删除或移除。';
+  if (fromTwitter(text) && any('suspended')) return 'X 提示发布账号已被停用。';
   if (any('not available in your country','not made available in your country','not available in your region','not available from your location','blocked in your country','geo-restricted','geoblocked')) return '平台明确限制了当前地区的访问，暂时无法下载这个视频。';
   if (any('private video','video is private','tweet is private','protected tweet','protected account','only available to subscribers','members-only','only available for registered users')) return '平台明确限制了这个内容的访问权限，请使用有权观看的账号登录。';
   if (any('video has been deleted','video has been removed','tweet has been deleted','tweet was deleted','deleted by the uploader','removed by the uploader','this content was removed')) return '平台提示这个内容已被删除或移除，无法继续下载。';
@@ -99,6 +120,15 @@ function authentication(value={type:'none'}) {
   if (value.type==='file' && typeof value.path==='string' && path.isAbsolute(value.path) && !value.path.includes('\0')) return {type:'file',path:path.resolve(value.path)};
   throw new DownloadError('invalidAuthentication');
 }
+function hasXAccountCookie(rows) {
+  // yt-dlp checks auth_token on its https://api.x.com/1.1/ endpoint.
+  return rows.some(row => {
+    const [domain,subdomains,path,,expires,name,value]=row.replace(/^#HttpOnly_/,'').split('\t');
+    if (name!=='auth_token' || !value || !(expires==='0' || Number(expires)>Date.now()/1000)) return false;
+    const host=domain.replace(/^\./,'').toLowerCase();
+    return (host==='api.x.com' || (host==='x.com' && subdomains==='TRUE')) && ['/', '/1.1', '/1.1/'].includes(path);
+  });
+}
 async function prepareAuthentication(value,{sourceURL,sessionAuthentication}={}) {
   const auth=authentication(value);
   if (auth.type==='auto') throw new DownloadError('invalidAuthentication');
@@ -126,13 +156,15 @@ async function prepareAuthentication(value,{sourceURL,sessionAuthentication}={})
         return fields.length===7 && /^[a-z0-9.-]+$/.test(domain) && acceptsCookieDomain(host,domain) &&
           (fields[4]==='0'||Number(fields[4])>Date.now()/1000);
       });
+      if (loginSite(sourceURL)==='x.com' && !hasXAccountCookie(rows)) throw new DownloadError('xGuestCookies');
       if (!rows.length) throw new DownloadError('missingSiteSession');
       contents=['# Netscape HTTP Cookie File',...rows,''].join('\n');
     }
     await fs.writeFile(copied,contents,{mode:0o600});
     return {args:['--no-cookies-from-browser','--cookies',copied],cleanup:()=>fs.rm(temp,{recursive:true,force:true})};
-  } catch {
+  } catch(error) {
     if(temp) await fs.rm(temp,{recursive:true,force:true}).catch(()=>{});
+    if (error.code==='xGuestCookies') throw error;
     throw new DownloadError('invalidCookieFile');
   }
 }
@@ -154,4 +186,4 @@ function parseProgress(line) {
   const downloadedBytes=finite(raw.downloaded_bytes), totalBytes=finite(raw.total_bytes) || finite(raw.total_bytes_estimate);
   return {fraction:downloadedBytes!==null&&totalBytes>0?Math.max(0,Math.min(1,downloadedBytes/totalBytes)):null,downloadedBytes,totalBytes,speedBytesPerSecond:finite(raw.speed),etaSeconds:finite(raw.eta),status:typeof raw.status==='string'?raw.status.slice(0,64):'processing',item:typeof raw.item==='string'?raw.item.slice(0,256):'',postprocessor:typeof raw.postprocessor==='string'?raw.postprocessor.slice(0,256):''};
 }
-module.exports={PROGRESS_PREFIX,FINAL_PREFIX,QUALITY_FORMATS,MESSAGES,DownloadError,publicError,readableFailure,requiresSiteLogin,isBrowserCookieFailure,parseShareLinks,quality,authentication,prepareAuthentication,decodeMetadata,parseProgress};
+module.exports={PROGRESS_PREFIX,FINAL_PREFIX,QUALITY_FORMATS,MESSAGES,DownloadError,publicError,readableFailure,requiresSiteLogin,uncertainXMedia,xVisibilityFailure,isBrowserCookieFailure,parseShareLinks,quality,authentication,hasXAccountCookie,prepareAuthentication,decodeMetadata,parseProgress};

@@ -31,7 +31,7 @@ test('site bindings include first-party short links and isolate unknown hosts', 
   for(const link of ['https://t.co/item','https://ynvan.com/api','https://mp.weixin.qq.com/s/id','https://127.0.0.1/a','https://bit.ly/auth','http://www.bilibili.com/','https://user@www.bilibili.com/','https://www.bilibili.com:8443/']) assert.equal(loginSite(link),null);
 });
 
-test('public preview and transfer only consult a saved source when challenged', async t => {
+test('the first preview and transfer use the matched site grant without an anonymous attempt', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(),'feiyu-auto-test-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
   let lookups=0, prepared=0;
@@ -50,9 +50,9 @@ test('public preview and transfer only consult a saved source when challenged', 
     options.onLine(FINAL_PREFIX+JSON.stringify(filename),'stdout'); return {exitCode:0};
   }});
   const info=await engine.preview(url,{authentication:auto});
-  assert.equal(lookups,0); assert.equal(prepared,0);
+  assert.equal(lookups,1); assert.equal(prepared,1);
   assert.equal((await engine.download(info,{authentication:auto,directory:root})).fileSize,4);
-  assert.deepEqual(calls,['public','public','saved','saved']); assert.equal(lookups,1);
+  assert.deepEqual(calls,['saved','saved']); assert.equal(lookups,2);
 });
 
 test('missing, expired and cancelled authorizations have distinct outcomes',async()=>{
@@ -65,7 +65,7 @@ test('missing, expired and cancelled authorizations have distinct outcomes',asyn
     assert.equal(prepared,source?1:0);
   }
   const c=new AbortController();
-  const engine=new DownloadEngine({tools,siteAuthentication:()=>assert.fail('cancelled'),runner:async()=>{c.abort(); return gate;}});
+  const engine=new DownloadEngine({tools,siteAuthentication:()=>null,runner:async()=>{c.abort(); return gate;}});
   await assert.rejects(engine.preview(url,{authentication:auto,signal:c.signal}),{code:'cancelled'});
 });
 
@@ -165,5 +165,112 @@ test('switching accounts or a transfer-only gate refreshes metadata and verifies
   const info=await engine.preview(url,{authentication:auto});
   nextGrant={type:'session',profile:'11111111-f24c-401e-8ecd-e2a4b2ce7a78'};
   await assert.rejects(engine.download(info,{authentication:auto,directory}),{code:'invalidMetadata'});
-  assert.deepEqual(calls,['metadata','metadata','metadata']);
+  assert.deepEqual(calls,['metadata','metadata']);
+});
+
+test('X extractor responses determine automatic login, optional retry or a terminal failure',async()=>{
+  const x='https://x.com/fixture/status/123';
+  const cases=[
+    ['FEIYU_X_GUEST_UNAVAILABLE',null,'loginRequired',1],
+    ['FEIYU_X_ACCOUNT_UNAVAILABLE',grant,'xVisibilityDenied',1],
+    ['No video could be found in this tweet',null,'xAccountRetry',1],
+    ['Video #2 is unavailable',null,'xAccountRetry',1],
+    ['NSFW tweet requires authentication',null,'loginRequired',1],
+    ['Authorization: You are not authorized to see this status.',null,'loginRequired',1],
+    ['Media #1 is not a video',null,'processFailed',1],
+    ['This Tweet was deleted by the Tweet author.',null,'processFailed',1],
+    ['This account is suspended.',null,'processFailed',1],
+    ['HTTP Error 403: Forbidden',grant,'processFailed',1],
+    ['HTTP Error 429: Too Many Requests',grant,'processFailed',1],
+    ['Unable to download JSON metadata: Connection timed out',null,'processFailed',1],
+  ];
+  for (const prefix of ['[twitter]','[twitter+feiyu]']) {
+    for(const [detail,source,code,count] of cases){
+      let calls=0;
+      const engine=new DownloadEngine({tools,siteAuthentication:()=>source,sessionAuthentication:async()=>({
+        args:['--fixture-grant'],cleanup:async()=>{}
+      }),runner:async()=>{calls++;return {exitCode:1,stderr:'WARNING: sign in to see more\nERROR: '+prefix+' 123: '+detail};}});
+      const expected=prefix==='[twitter]' && detail.startsWith('FEIYU_')?'processFailed':code;
+      await assert.rejects(engine.preview(x,{authentication:auto}),{code:expected},detail);
+      assert.equal(calls,count,detail);
+    }
+  }
+  const {xVisibilityFailure}=require('../src/core');
+  for(const detail of ['ERROR: [twitter] 123: FEIYU_X_GUEST_UNAVAILABLE','ERROR: [twitter+feiyu] arbitrary: FEIYU_X_GUEST_UNAVAILABLE','ERROR: [twitter+feiyu] 123: free text FEIYU_X_GUEST_UNAVAILABLE','WARNING: [twitter+feiyu] 123: FEIYU_X_GUEST_UNAVAILABLE']) assert.equal(xVisibilityFailure(detail),null);
+  const other=new DownloadEngine({tools,runner:async()=>({exitCode:1,stderr:'ERROR: [twitter+feiyu] 123: FEIYU_X_GUEST_UNAVAILABLE'})});
+  await assert.rejects(other.preview(url,{authentication:auto}),{code:'processFailed'});
+});
+
+test('mixed-site paste, preview and transfer choose the site independently, including aliases and a public link',async t=>{
+  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'feiyu-mixed-links-'));
+  t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+  const pluginDirectory=path.join(directory,'yt-dlp-plugins');
+  const c=new FeatherController({dataDirectory:path.join(directory,'state'),downloadDirectory:directory,tools:{...tools,pluginDirectory},engine:{modelsStatus:async()=>({ready:false})}});
+  await c.init(); t.after(()=>c.close());
+  const x='https://twitter.com/fixture/status/123', b='https://b23.tv/fixture', x2='https://x.com/fixture/status/456', publicURL='https://public.example/clip';
+  const text=[b,x,publicURL,x2].join('\n');
+  const sites=c.setComposerText(text);assert.equal(sites.count,4);
+  assert.deepEqual(sites.sites.map(({site,count,url})=>[site,count,url]),[['bilibili.com',1,b],['x.com',2,x],['public.example',1,publicURL]]);
+  const bilibili={...grant,profile:'11111111-f24c-401e-8ecd-e2a4b2ce7a78'};
+  await c.setSiteSource(b,bilibili);await c.setSiteSource(x,grant);
+  const calls=[];
+  c.downloads.engine.sessionAuthentication=async (source,profile)=>{
+    assert.equal(profile,loginSite(source)==='x.com'?grant.profile:bilibili.profile);
+    return {args:['--fixture-profile',profile],cleanup:async()=>{}};
+  };
+  c.downloads.engine.runner=async options=>{
+    const args=options.args,link=args.at(-1),site=loginSite(link),step=args.includes('--dump-single-json')?'preview':'transfer';
+    assert.equal(args.includes('--no-cookies'),site==='public.example');
+    if(site==='x.com') assert.deepEqual(args.slice(args.indexOf('--no-plugin-dirs'),args.indexOf('--no-plugin-dirs')+3),['--no-plugin-dirs','--plugin-dirs',pluginDirectory]);
+    else assert.equal(args.includes('--plugin-dirs'),false);
+    calls.push([link,step]);
+    if(step==='preview') return {exitCode:0,stdout:JSON.stringify({id:new URL(link).pathname,title:link})};
+    const filename=path.join(directory,Buffer.from(link).toString('hex')+'.mp4');await fs.writeFile(filename,'test');
+    options.onLine(FINAL_PREFIX+JSON.stringify(filename),'stdout');return {exitCode:0};
+  };
+  await c.preview({text});assert.equal(c.previewResult.title,b);assert.deepEqual(calls,[[b,'preview']]);calls.length=0;
+  const ids=await c.addDownloads({text});
+  for(let n=0;n<250 && !c.downloads.tasks.every(row=>row.status==='completed');n++) await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(c.downloads.tasks.map(task=>task.status),ids.map(()=>'completed'));
+  for (const link of [b,x,publicURL,x2]) assert.deepEqual(calls.filter(([url])=>url===link),[[link,'preview'],[link,'transfer']]);
+});
+
+test('X optional retry is bound to its original operation and only offered once after confirmation',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'feiyu-opt-x-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const c=new FeatherController({dataDirectory:path.join(dir,'state'),downloadDirectory:dir,tools,engine:{modelsStatus:async()=>({ready:false})}});
+  await c.init();t.after(()=>c.close());
+  const x='https://x.com/fixture/status/123';
+  c.downloads.engine.runner=async()=>({exitCode:1,stderr:'ERROR: [twitter+feiyu] 123: No video could be found in this tweet'});
+  c.downloads.engine.sessionAuthentication=async()=>({args:['--fake-grant'],cleanup:async()=>{}});
+  const preview=await c.preview({text:x});assert.ok(preview.accountRetry);
+  assert.equal(c.loginRequests()[0].optional,true);
+  c.setComposerText(url);
+  await c.handleLogin(preview.accountRetry,async()=>{assert.fail('replaced X preview must not open');});
+  const [id]=await c.addDownloads({text:x});
+  const wait=async status=>{for(let n=0;n<250;n++){if(c.downloads.tasks[0].status===status)return;await new Promise(r=>setTimeout(r,10));}assert.fail('queue status '+status);};
+  await wait('failed');assert.equal(c.downloads.tasks[0].error.code,'xAccountRetry');assert.equal(c.loginRequests().length,0);
+  await c.handleLogin(id,async source=>{assert.equal(source,x);return grant;});
+  await wait('failed');assert.equal(c.downloads.tasks[0].error.code,'xMediaStillMissing');assert.equal(c.loginRequests().length,0);
+  await c.handleLogin(id,async()=>assert.fail('second optional login must not open'));
+});
+
+test('X imports and site sessions require an unexpired auth token available to the X API',async t=>{
+  const {hasXAccountCookie}=require('../src/core');
+  const {cookieFileContent}=require('../src/site-session.cjs');
+  for (const [domain,sub,path,expires,name,expected] of [
+    ['.x.com','TRUE','/','0','auth_token',true], ['api.x.com','FALSE','/1.1/','0','auth_token',true],
+    ['x.com','FALSE','/','0','auth_token',false],['.x.com','TRUE','/other','0','auth_token',false],
+    ['.twitter.com','TRUE','/','0','auth_token',false],['.x.com','TRUE','/','0','guest_id',false],
+    ['.x.com','TRUE','/','1','auth_token',false]
+  ]) assert.equal(hasXAccountCookie([[domain,sub,path,'TRUE',expires,name,'fixture'].join('\t')]),expected);
+  const x='https://twitter.com/fixture/status/123';
+  assert.throws(()=>cookieFileContent([{domain:'.x.com',name:'guest_id',value:'fixture',session:true}],x),{code:'xGuestCookies'});
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'feiyu-guest-file-'));t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+  const file=path.join(temp,'guest.txt');await fs.writeFile(file,'# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tguest_id\tfixture\n');
+  await assert.rejects(prepareAuthentication({type:'file',path:file},{sourceURL:x}),{code:'xGuestCookies'});
+  let calls=0;
+  const e=new DownloadEngine({tools,siteAuthentication:()=>({type:'file',path:file}),runner:async options=>{
+    calls++;assert.ok(options.args.includes('--no-cookies'));return {exitCode:1,stderr:'ERROR: [twitter+feiyu] 123: FEIYU_X_GUEST_UNAVAILABLE'};
+  }});
+  await assert.rejects(e.preview(x,{authentication:auto}),{code:'loginRequired'});assert.equal(calls,1);
 });

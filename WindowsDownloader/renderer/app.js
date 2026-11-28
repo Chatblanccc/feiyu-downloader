@@ -24,7 +24,7 @@ const ui = {
   source: 'en', target: 'zh', textMode: 'bilingual', videoMode: 'burned', input: '',
   style: { ...DEFAULT_STYLE }, previewBusy: false, previewHidden: false, adding: false, preparing: false,
   starting: false, initialized: false, lastStyle: null, languageSignature: '',
-  loginRequest:null, loginBusy:false, dismissedSites:new Set(), styleTimer: null, unsub: null, unsubUpdate: null, updateBusy: false, downloadRows: new Map(), subtitleRows: new Map(), lastNotice: null
+  composer:{count:0, sites:[]}, composerVersion:0, loginBusy:false, dismissedSites:new Set(), styleTimer: null, unsub: null, unsubUpdate: null, updateBusy: false, downloadRows: new Map(), subtitleRows: new Map(), lastNotice: null
 };
 
 function node(tag, className, text) {
@@ -125,7 +125,6 @@ function requestOptions() {
 }
 function applySettings(settings) {
   if (!ui.initialized || settings.quality !== undefined) $('quality-select').value = settings.quality || 'best';
-  if (!ui.initialized && settings.browser==='file') $('browser-select').value='file';
   const remoteStyle = JSON.stringify(validStyle(settings.style));
   const editingStyle = ['font-scale', 'custom-color'].includes(document.activeElement?.id);
   if (!ui.initialized || (remoteStyle !== ui.lastStyle && !ui.styleTimer && !editingStyle)) {
@@ -145,46 +144,68 @@ function applySettings(settings) {
   renderLogin();
 }
 function renderLogin() {
-  const mode = $('browser-select').value;
-  setText('login-explanation', mode==='file' ? '请选择自行导出的 Netscape Cookie 文件。飞羽只使用此网站的有效条目。'
-    : '在网站内完成登录后，允许飞羽在此网站使用这个账号。');
-  const sources = ui.state.settings?.siteSources || {}, list=$('site-sources');
-  const signature=JSON.stringify(sources);
+  const sources=ui.state.settings?.siteSources || {};
+  const matches=ui.composer.sites.map(row=>{
+    const source=row.site && sources[row.site];
+    return row.name+(row.count>1?' × '+row.count:'')+'（'+(source?'已授权':'公开访问')+'）';
+  });
+  setText('link-sites',matches.join('、'));
+  $('link-sites').hidden=!matches.length;
+  setText('preview-button',ui.composer.count>1?'预览第一条':'先看视频信息');
+  const sites=new Map(ui.composer.sites.filter(row=>row.site).map(row=>[row.site,row]));
+  for(const site of Object.keys(sources)) {
+    if(!sites.has(site)) sites.set(site,{site,name:site,url:'https://'+site+'/'});
+  }
+  const list=$('site-sources'), signature=JSON.stringify([[...sites.values()],sources]);
   if(list.dataset.signature!==signature) {
-    list.dataset.signature=signature;
-    list.replaceChildren();
-    for(const [site,source] of Object.entries(sources)) {
-      const row=node('div','directory-field');
-      const label=source.type==='session'?'飞羽内登录':'Cookie 文件';
-      row.append(node('span','path-line',site+' · '+label),actionButton('更换',()=>{
-        $('site-url').value='https://'+site; $('browser-select').value='session'; renderLogin();
-      }),actionButton('移除',()=>action('configureSite','https://'+site,'remove')));
-      list.append(row);
+    list.dataset.signature=signature; list.replaceChildren();
+    for(const row of sites.values()) {
+      const line=node('div','directory-field'),source=sources[row.site];
+      line.append(node('span','path-line',row.name+(source?(source.type==='session'?' · 飞羽内登录':' · Cookie 文件'):'')),
+        actionButton(source?'切换账号':'登录',()=>manageSite(row,'session')),
+        actionButton('导入 Cookie',()=>manageSite(row,'file')));
+      if(source) line.append(actionButton('移除',()=>manageSite(row,'remove')));
+      list.append(line);
     }
+    $('site-account-help').hidden=sites.size>0;
   }
   showLogin();
 }
+async function updateComposer() {
+  const text=$('share-text').value;
+  const version=++ui.composerVersion;
+  ui.composer={count:0,sites:[]};renderLogin();
+  try {
+    const context=await call('setComposerText',text);
+    if(ui.composerVersion===version) {ui.composer=context; renderLogin();}
+  } catch(error) {if(ui.composerVersion===version) notice(errorMessage(error),true);}
+}
+async function manageSite(row, mode) {
+  if(ui.loginBusy) return;
+  ui.loginBusy=true;
+  try { await call('configureSite',row.url,mode); }
+  catch(error) { notice(errorMessage(error),true); }
+  finally {
+    const state=await action('getState'); ui.loginBusy=false;
+    if(state) renderState(state);
+  }
+}
 function showLogin(id) {
   if(ui.loginBusy) return;
-  const requests=ui.state.loginRequests || [], dialog=$('login-dialog');
-  if(ui.loginRequest && requests.some(row=>row.id===ui.loginRequest.id) && dialog.open && !id) return;
-  const next=id?requests.find(row=>row.id===id):requests.find(row=>!ui.dismissedSites.has(row.site));
-  ui.loginRequest=next || null;
-  if(!next) { if(dialog.open) dialog.close(); return; }
-  const count=requests.filter(row=>row.site===next.site).length;
-  setText('login-title',next.site+' 需要登录'+(count>1?'（'+count+' 项操作）':''));
-  if(!dialog.open) dialog.showModal();
+  const requests=ui.state.loginRequests || [];
+  const relevant=row=>!row.id.startsWith('preview-') || !ui.composerVersion || row.url===ui.composer.sites[0]?.url;
+  const next=id?requests.find(row=>row.id===id):requests.find(row=>relevant(row) && !row.optional && !ui.dismissedSites.has(row.site));
+  if(next) void openRequestedSite(next);
 }
-async function respondLogin(open) {
-  if(!ui.loginRequest || ui.loginBusy) return;
-  const request=ui.loginRequest;
-  ui.loginBusy=true; ui.dismissedSites.add(request.site); $('login-dialog').close();
+async function openRequestedSite(request) {
+  ui.loginBusy=true;
   try {
-    await call('resolveSiteLogin',request.id,open);
-  } catch(error) { notice(errorMessage(error),true); }
+    const approved=await call('resolveSiteLogin',request.id,true);
+    if(approved===false) ui.dismissedSites.add(request.site);
+  } catch(error) { ui.dismissedSites.add(request.site); notice(errorMessage(error),true); }
   finally {
-    ui.loginBusy=false; ui.loginRequest=null;
-    const state=await action('getState'); if(state) renderState(state);
+    const state=await action('getState'); ui.loginBusy=false;
+    if(state) renderState(state);
   }
 }
 function renderView() {
@@ -291,6 +312,9 @@ function buildDownloadRow(item) {
     const cancel = actionButton(status === 'cancelling' ? '正在取消…' : '取消下载', () => action('cancelDownload', id));
     cancel.disabled = status === 'cancelling'; actions.append(cancel);
   } else actions.append(actionButton('重新下载', () => { ui.dismissedSites.clear(); return action('retryDownload', id); }));
+  if (status === 'failed' && item.error?.code === 'xAccountRetry') {
+    actions.append(actionButton('用 X 账号重试',()=>{if(!ui.loginBusy) void openRequestedSite({id,site:'x.com'});}));
+  }
   if (status === 'failed' && item.error?.code === 'wechat') actions.append(actionButton('打开微信分享页', () => action('openWeChatShare', item.sourceURL)));
   if (!running) actions.append(actionButton('移除记录', () => action('removeDownload', id), 'danger'));
   if (actions.children.length) copy.append(actions);
@@ -329,7 +353,12 @@ function renderPreview() {
   card.append(node('span', 'preview-badge', ui.previewBusy ? '查询中' : '视频信息'));
   const copy = node('div', 'task-copy');
   if (ui.previewBusy) { copy.append(node('h3', '', '正在获取视频信息…'), node('p', '', '部分网站需要更长时间，请稍候。')); }
-  else if (preview?.error) copy.append(node('p', 'error-text', errorMessage(preview.error)));
+  else if (preview?.error) {
+    copy.append(node('p','error-text',errorMessage(preview.error)));
+    if(preview.accountRetry) copy.append(actionButton('用 X 账号重试',()=>{
+      if(!ui.loginBusy) void openRequestedSite({id:preview.accountRetry,site:'x.com'});
+    }));
+  }
   else {
     for (const item of items.slice(0, 5)) {
       copy.append(node('h3', '', shortText(item.title || item.url || '已获取视频信息', 300)));
@@ -577,25 +606,13 @@ document.querySelectorAll('[data-view]').forEach((button) => button.addEventList
 }));
 $('dismiss-notice').addEventListener('click', () => notice(''));
 $('share-text').addEventListener('input', () => {
+  void updateComposer();
   $('channels-notice').hidden = !/https?:\/\/weixin\.qq\.com\/sph\/[a-z0-9_-]+/i.test($('share-text').value);
   $('download-button').disabled = ui.adding || !toolsReady() || !$('share-text').value.trim();
   $('preview-button').disabled = ui.previewBusy || !toolsReady() || !$('share-text').value.trim();
 });
 $('share-text').addEventListener('keydown', (event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); if (!$('download-button').disabled) $('download-button').click(); } });
 $('quality-select').addEventListener('change', () => action('saveSettings', { quality: $('quality-select').value }));
-$('browser-select').addEventListener('change', renderLogin);
-$('configure-site').addEventListener('click', async () => {
-  const text=$('site-url').value.trim() || $('share-text').value.trim();
-  if(!text) { $('site-url').focus(); $('site-url').setCustomValidity('请填写视频网站链接。'); $('site-url').reportValidity(); return; }
-  $('configure-site').disabled=true;
-  try { await call('configureSite',text,$('browser-select').value); }
-  catch(error) { $('site-url').setCustomValidity(errorMessage(error)); $('site-url').reportValidity(); }
-  finally { $('configure-site').disabled=false; }
-});
-$('site-url').addEventListener('input',()=>{ $('site-url').setCustomValidity(''); });
-$('start-login').addEventListener('click',()=>respondLogin(true));
-$('skip-login').addEventListener('click',()=>respondLogin(false));
-$('login-dialog').addEventListener('cancel',event=>{ event.preventDefault(); void respondLogin(false); });
 $('preview-button').addEventListener('click', async () => {
   const options = requestOptions(); if (!options.text || ui.previewBusy) return;
   ui.dismissedSites.clear();
@@ -613,7 +630,10 @@ $('download-button').addEventListener('click', async () => {
   ui.adding = true; $('download-button').disabled = true; setText('download-button', '正在添加…');
   try {
     await call('addDownloads', options);
-    $('share-text').value = ''; $('channels-notice').hidden = true; ui.state.preview = null; renderPreview();
+    if($('share-text').value.trim()===options.text) {
+      $('share-text').value=''; $('channels-notice').hidden=true; void updateComposer();
+    }
+    ui.state.preview = null; renderPreview();
     ui.view = 'all'; renderView();
   } catch (error) { notice(errorMessage(error), true); }
   finally { ui.adding = false; setText('download-button', '添加下载'); $('download-button').disabled = !$('share-text').value.trim() || !toolsReady(); }

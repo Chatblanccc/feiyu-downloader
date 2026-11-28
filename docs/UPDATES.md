@@ -17,7 +17,7 @@
 
 双桌面端共用版本号时，可使用一个正式 Release（如 `v0.4.0`）。各平台版本独立时，按平台发布。Windows 的正式 Release 设为 GitHub Latest，同一标签下提供安装器、`latest.yml` 和 `.blockmap`。Mac 使用独立的预发布标签，由 main 上的签名 appcast 指定更新包。Android 内测包使用 `android-v` 前缀的预发布标签，用户下载 APK 覆盖安装。
 
-2026-11-29 的三端版本分别为 Windows `v0.4.4`、macOS `v0.5.8`（build 20）和 Android `android-v0.1.0-alpha05`（versionCode 5）。旧交付附件在新包公开下载并比对哈希、桌面更新入口验证后清理。
+2026-11-29 的三端版本分别为 Windows `v0.4.5`、macOS `v0.5.9`（build 21）和 Android `android-v0.1.0-alpha06`（versionCode 6）。旧交付附件在新包公开下载并比对哈希、桌面更新入口验证后清理。
 
 ## 签名与密钥
 

@@ -41,7 +41,8 @@ def main():
     except subprocess.CalledProcessError:
         source_paths=list(ROOT.rglob("*"))
     with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
-        z.write(ROOT.parent/"Shared/wechat-media.js", "Shared/wechat-media.js")
+        for shared in ["Shared/wechat-media.js","Shared/yt-dlp-plugins/feiyu/yt_dlp_plugins/extractor/x_visibility.py"]:
+            z.write(ROOT.parent/shared,shared)
         for path in sorted(source_paths):
             if not path.is_file():continue
             relative=path.relative_to(ROOT)

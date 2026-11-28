@@ -40,6 +40,10 @@ class SiteSessionActivity : Activity() {
                 finish()
             }
         })
+        if(continuing) layout.addView(Button(this).apply {
+            text="稍后"
+            setOnClickListener { setResult(RESULT_CANCELED);finish() }
+        })
         val web=WebView(this);view=web
         web.settings.javaScriptEnabled=true;web.settings.domStorageEnabled=true
         web.settings.allowFileAccess=false;web.settings.allowContentAccess=false
@@ -57,7 +61,10 @@ class SiteSessionActivity : Activity() {
             }
         }
         layout.addView(web,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f));setContentView(layout)
-        web.loadUrl("https://${site.domain}/")
+        val post=intent.getStringExtra("source")?.takeIf {
+            site==Site.X && io.feather.videodownloader.android.core.credentialSite(it)==Site.X
+        }
+        web.loadUrl(post ?: "https://${site.domain}/")
     }
     override fun onDestroy(){view?.apply{stopLoading();clearHistory();destroy()};view=null;super.onDestroy()}
 }

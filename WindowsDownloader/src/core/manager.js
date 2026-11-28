@@ -3,6 +3,7 @@ const {EventEmitter}=require('node:events');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
+const {loginSite}=require('./site');
 const {DownloadEngine,validateFinalFile}=require('./engine');
 const {DownloadError,publicError,parseShareLinks,quality,authentication}=require('./protocol');
 const ACTIVE=new Set(['resolving','downloading','processing']);
@@ -64,6 +65,7 @@ class DownloadManager extends EventEmitter {
   snapshot(){return clone({tasks:this.tasks,options:this.options,activeCount:this.active.size+(this.previewController?1:0),previewing:!!this.previewController});}
   async setOptions(value){this._assertReady();this.options=this._options({...this.options,...value});await this._persist();this._emit();this._schedulePump();return this.snapshot();}
   _assertReady(){if(!this.ready||this.closing)throw new DownloadError('cancelled');}
+  cancelPreview(){this.previewController?.abort();}
   async preview(shareText,{authentication:auth=this.options.authentication,signal}={}){
     this._assertReady();
     if(this.active.size>=2)throw new DownloadError('busy','已有两个任务正在处理，请稍后再解析链接。');
@@ -99,6 +101,13 @@ class DownloadManager extends EventEmitter {
     if(!path.isAbsolute(directory))throw new DownloadError('invalidDirectory');
     Object.assign(task,{loginResumed:false,authentication:auth,quality:q,directory:path.resolve(directory),status:'queued',progress:null,error:null,updatedAt:new Date().toISOString(),filePath:null,fileSize:null});
     await this._persist();this._emit();this._schedulePump();return id;
+  }
+  async requestXLogin(id) {
+    this._assertReady();
+    const task=this.tasks.find(row=>row.id===id);
+    if(task?.status!=='failed' || task.error?.code!=='xAccountRetry' || loginSite(task.sourceURL)!=='x.com') return false;
+    task.status='waitingLogin'; task.updatedAt=new Date().toISOString();
+    await this._persist(); this._emit(); return true;
   }
   async resumeLogin(id){
     this._assertReady();
@@ -165,6 +174,9 @@ class DownloadManager extends EventEmitter {
       else if(error?.code==='loginRequired' && !controller.signal.aborted){
         task.status=task.loginResumed?'failed':'waitingLogin';
         task.error=publicError(task.loginResumed?new DownloadError('loginRejected'):error);task.progress=null;
+      }
+      else if(error?.code==='xAccountRetry' && task.loginResumed){
+        task.status='failed';task.error=publicError(new DownloadError('xMediaStillMissing'));task.progress=null;
       }
       else{task.status=error?.code==='cancelled'?'cancelled':'failed';task.error=publicError(error);task.progress=null;}
       task.updatedAt=new Date().toISOString();await this._persist().catch(()=>this.emit('warning','任务记录未能写入磁盘，已停止本次任务。请检查磁盘空间。'));

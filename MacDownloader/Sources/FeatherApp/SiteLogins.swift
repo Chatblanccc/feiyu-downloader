@@ -16,7 +16,7 @@ enum LoginIssue: LocalizedError {
 
 @MainActor protocol SiteLoginPresenting: AnyObject {
     var site: LoginSite { get }
-    func show()
+    func show(url: URL)
     func close()
 }
 
@@ -35,6 +35,7 @@ enum LoginIssue: LocalizedError {
     private struct Waiter {
         let id: UUID
         let site: LoginSite
+        let startURL: URL
         let continuation: CheckedContinuation<String, Error>
     }
     private var waiters: [Waiter] = []
@@ -97,14 +98,15 @@ enum LoginIssue: LocalizedError {
         AppTools.preferences?.set(authorized.map(\.rawValue).sorted(), forKey: "authorizedSites")
     }
 
-    func request(_ site: LoginSite, replacing previous: String?) async throws -> String {
+    func request(_ site: LoginSite, replacing previous: String?, post: URL? = nil) async throws -> String {
         try Task.checkCancellation()
         // A concurrent task may have completed the site's login since our original attempt.
         if let current = try saved(site), current != previous { return current }
         let id = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                waiters.append(Waiter(id: id, site: site, continuation: continuation))
+                let startURL = site == .x && LoginSite.isXPost(post) ? post : nil
+                waiters.append(Waiter(id: id, site: site, startURL: startURL ?? site.home, continuation: continuation))
                 showNext()
             }
         } onCancel: { Task { @MainActor [weak self] in self?.cancel(id) } }
@@ -123,7 +125,8 @@ enum LoginIssue: LocalizedError {
     }
 
     private func showNext() {
-        guard login == nil, let site = waiters.first?.site else { return }
+        guard login == nil, let waiter = waiters.first else { return }
+        let site = waiter.site
         let id = UUID()
         promptID = id
         let window = makeWindow(site, { [weak self] text in
@@ -136,7 +139,7 @@ enum LoginIssue: LocalizedError {
             self.finish(site, result: .failure(LoginIssue.dismissed))
         })
         login = window
-        window.show()
+        window.show(url: waiter.startURL)
     }
 
     private func finish(_ site: LoginSite, result: Result<String, Error>) {
@@ -213,9 +216,9 @@ enum LoginIssue: LocalizedError {
         window.center()
     }
 
-    func show() {
+    func show(url: URL) {
         window.makeKeyAndOrderFront(nil)
-        web.load(URLRequest(url: site.home))
+        web.load(URLRequest(url: site.allowsLoginNavigation(url) ? url : site.home))
     }
 
     func close() {
@@ -287,41 +290,83 @@ enum LoginIssue: LocalizedError {
     }
 }
 
-@MainActor private final class SiteLoginSelection: ObservableObject {
-    @Published var site: LoginSite = .bilibili
-    @Published var error: String?
+@MainActor private final class LoginManagementStatus: ObservableObject {
+    @Published var message: String?
 }
 
 struct SiteLoginSettings: View {
     @ObservedObject var logins: SiteLogins
-    let currentSite: LoginSite?
-    @StateObject private var selection = SiteLoginSelection()
+    let linkedSites: [LoginSite]
+    @StateObject private var status = LoginManagementStatus()
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("网站登录", systemImage: "person.crop.circle").font(.system(size: 13, weight: .semibold))
-            Text("公开链接直接下载。网站明确要求登录时，飞羽会使用该站已保存的登录，首次使用时打开官网。")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
-            HStack {
-                Picker("网站", selection: $selection.site) {
-                    ForEach(sites) { Text($0.name).tag($0) }
-                }.fixedSize()
-                Text(logins.authorized.contains(selection.site) ? "已保存登录" : "尚未保存").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("导入文件…") {
-                    do { try logins.importFile(for: selection.site); selection.error = nil }
-                    catch { selection.error = error.localizedDescription }
-                }
-                Button("忘记登录") {
-                    do { try logins.forget(selection.site); selection.error = nil }
-                    catch { selection.error = error.localizedDescription }
-                }.disabled(!logins.authorized.contains(selection.site))
+            if sites.isEmpty {
+                Text("粘贴视频链接后，这里会显示对应的网站。")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            } else {
+                Text("飞羽按每条链接自动使用对应网站已保存的登录。")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(sites) { site in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(site.name).lineLimit(1)
+                                    Text(logins.authorized.contains(site) ? "已保存登录" : "尚未登录").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(logins.authorized.contains(site) ? "重新登录…" : "登录…") {
+                                    Task { @MainActor in
+                                        do {
+                                            _ = try await logins.request(site, replacing: logins.saved(site))
+                                            status.message = nil
+                                        } catch { status.message = error.localizedDescription }
+                                    }
+                                }
+                                Button("导入文件…") {
+                                    do { try logins.importFile(for: site); status.message = nil }
+                                    catch { status.message = error.localizedDescription }
+                                }
+                                if logins.authorized.contains(site) {
+                                    Button("忘记登录") {
+                                        do { try logins.forget(site); status.message = nil }
+                                        catch { status.message = error.localizedDescription }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }.frame(height: CGFloat(min(4, sites.count)) * 42)
             }
-            if let error = selection.error { Text(error).foregroundStyle(.red).font(.caption) }
-        }.onAppear { if let currentSite { selection.site = currentSite } }
+            if let message = status.message { Text(message).font(.caption).foregroundStyle(.secondary) }
+        }
     }
 
     private var sites: [LoginSite] {
-        let others = logins.authorized.union([selection.site] + [currentSite].compactMap { $0 }).subtracting(LoginSite.allCases)
-        return LoginSite.allCases + others.sorted { $0.name < $1.name }
+        linkedSites + logins.authorized.subtracting(linkedSites).sorted { $0.name < $1.name }
+    }
+}
+
+struct ShareSiteSummary: View {
+    let urls: [URL]
+    @ObservedObject var logins: SiteLogins
+
+    var body: some View {
+        Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2).help(summary)
+    }
+
+    private var summary: String {
+        guard !urls.isEmpty else { return "支持完整分享文案与批量链接" }
+        var seen = Set<String>()
+        let sites = urls.compactMap { url -> String? in
+            let name = ApplicationModel.platformName(for: url)
+            guard seen.insert(name).inserted else { return nil }
+            if let site = LoginSite.identify(url), logins.authorized.contains(site) { return name + "（已保存登录）" }
+            return name
+        }
+        let list = sites.prefix(3).joined(separator: "、") + (sites.count > 3 ? "等" + String(sites.count) + "个网站" : "")
+        return urls.count == 1 ? "已识别 " + list : String(urls.count) + " 个链接 · " + list + " · 预览首个视频"
     }
 }

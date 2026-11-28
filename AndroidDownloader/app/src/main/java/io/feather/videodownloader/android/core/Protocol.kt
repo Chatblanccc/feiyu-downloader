@@ -15,7 +15,8 @@ enum class Quality(val label: String, val format: String) {
 }
 enum class TaskState(val label: String) {
     QUEUED("排队中"), RESOLVING("解析中"), DOWNLOADING("下载中"), PROCESSING("合并中"), SAVING("保存中"),
-    WAITING_LOGIN("等待登录"), COMPLETED("已完成"), FAILED("失败"), CANCELLED("已取消"), INTERRUPTED("已中断");
+    WAITING_LOGIN("等待登录"), WAITING_X_MEDIA("待核实 X 视频"), COMPLETED("已完成"), FAILED("失败"), CANCELLED("已取消"), INTERRUPTED("已中断");
+    val awaitsLogin get() = this==WAITING_LOGIN || this==WAITING_X_MEDIA
     val active get() = this in setOf(RESOLVING, DOWNLOADING, PROCESSING, SAVING)
 }
 enum class Site(val label: String, val domain: String) {
@@ -33,6 +34,9 @@ enum class Site(val label: String, val domain: String) {
     }
 }
 object ShareLinks {
+    fun detectedSites(text: String): List<Site> =
+        runCatching { parse(text).mapNotNull(Site::from).distinct() }.getOrDefault(emptyList())
+
     fun parse(text: String): List<String> {
         require(text.toByteArray().size <= 65536) { "分享文案过长，请缩短后重试。" }
         return Regex("https?://[^\\s<>\"“”‘’「」『』【】《》。，、！？；：]+", RegexOption.IGNORE_CASE)

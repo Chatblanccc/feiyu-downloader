@@ -22,4 +22,10 @@ function acceptsCookieDomain(host, domain) {
   const group = siteDomains(host);
   return group ? group.some(site => within(domain, site)) : host === domain;
 }
-module.exports = { loginSite, acceptsCookieDomain };
+const SITE_NAMES = {
+  'bilibili.com':'哔哩哔哩', 'youtube.com':'YouTube', 'x.com':'X', 'douyin.com':'抖音',
+  'xiaohongshu.com':'小红书', 'tiktok.com':'TikTok', 'kuaishou.com':'快手', 'instagram.com':'Instagram',
+  'facebook.com':'Facebook', 'vimeo.com':'Vimeo', 'weibo.com':'微博'
+};
+function siteName(site) { return SITE_NAMES[site] || site; }
+module.exports = { loginSite, acceptsCookieDomain, siteName };
