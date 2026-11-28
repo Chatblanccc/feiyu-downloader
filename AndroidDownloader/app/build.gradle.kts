@@ -4,14 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.kapt")
 }
-val copySharedAssets by tasks.registering(Sync::class) {
-    from(rootProject.file("../Shared")) {
-        include("wechat-media.js", "yt-dlp-plugins/feiyu/yt_dlp_plugins/extractor/x_visibility.py")
-    }
-    into(layout.buildDirectory.dir("generated/feiyuSharedAssets"))
-}
 android {
-    sourceSets.getByName("main").assets.srcDir(copySharedAssets)
     namespace = "io.feather.videodownloader.android"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
@@ -19,8 +12,8 @@ android {
         applicationId = "io.feather.videodownloader.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = providers.gradleProperty("feiyuVersionCode").orElse("6").get().toInt()
-        versionName = "0.1.0-alpha06"
+        versionCode = providers.gradleProperty("feiyuVersionCode").orElse("1").get().toInt()
+        versionName = "0.1.0-alpha01"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "RUNTIME_VERSION", "\"0.18.1-feiyu.3\"")
@@ -62,11 +55,8 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("androidx.core:core-ktx:1.17.0")
-    implementation("androidx.webkit:webkit:1.14.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
-
-tasks.named("preBuild") { dependsOn(copySharedAssets) }

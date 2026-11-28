@@ -15,6 +15,7 @@
             <intent-filter><action android:name="android.intent.action.SEND" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="text/plain" /></intent-filter>
         </activity>
         <activity android:name=".web.SiteSessionActivity" android:process=":auth" android:exported="false" />
+        <service android:name=".web.SessionExportService" android:process=":auth" android:exported="false" />
         <service android:name=".web.AnonymousResolverService" android:process=":anonymous" android:exported="false" />
         <service android:name=".download.DownloadService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing" />
     </application>

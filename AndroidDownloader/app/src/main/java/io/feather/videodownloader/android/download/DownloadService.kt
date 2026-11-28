@@ -84,7 +84,8 @@ class DownloadService : Service() {
                 (allowMobile || (!cm.isActiveNetworkMetered && !c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)))
         }
         var record=task.copy(state=TaskState.RESOLVING.name,error=null,bytes=0,total=null,speed=null,eta=null)
-        var networkWatch:Job?=null
+        val updates=Channel<Progress>(Channel.CONFLATED)
+        var updater: Job?=null;var networkWatch:Job?=null
         val wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Feiyu:download")
         try {
             check(eligible()){if(allowMobile)"当前没有可用网络，请联网后重试。" else "当前网络不可用于下载，请连接 Wi-Fi，或在设置中允许移动网络。"}
@@ -94,45 +95,32 @@ class DownloadService : Service() {
             networkWatch=scope.launch {
                 while(isActive){delay(1000);if(!eligible()){stoppedReason="网络已断开或切换到受限网络，请检查后手动重试。";owner.cancel();app.engine.cancel(task.id);break}}
             }
-            val file = app.engine.authenticated(task.id, task.source, task.authentication) { cookie ->
-                if (cookie != null) withContext(Dispatchers.IO) { app.engine.cleanup(task.id) }
-                val info = app.engine.probe(task.id, task.source, cookie)
-                record = record.copy(title=info.title, state=TaskState.DOWNLOADING.name, bytes=0, total=null, speed=null, eta=null)
-                dao.put(record)
-                coroutineScope {
-                    val updates = Channel<Progress>(Channel.CONFLATED)
-                    val updater = launch {
-                        var previous = 0L
-                        for (p in updates) {
-                            val now = SystemClock.elapsedRealtime()
-                            if (now-previous < 400 && !p.processing) continue
-                            previous = now
-                            record = record.copy(state=(if(p.processing) TaskState.PROCESSING else TaskState.DOWNLOADING).name,
-                                bytes=p.bytes, total=p.total, speed=p.speed, eta=p.eta, updatedAt=System.currentTimeMillis())
-                            dao.put(record)
-                            foreground("${record.status.label} · ${record.title.take(45)}" + (p.fraction?.let{" · ${(it*100).toInt()}%"} ?: ""),p.processing)
-                        }
-                    }
-                    try {
-                        app.engine.download(task.id, Quality.valueOf(task.quality), cookie, info) { updates.trySend(it) }
-                    } finally {
-                        updates.close()
-                        updater.join()
-                    }
+            val info=app.engine.probe(task.id,task.source,task.authentication)
+            record=record.copy(title=info.title,state=TaskState.DOWNLOADING.name);dao.put(record)
+            updater=scope.launch {
+                var previous=0L
+                for(p in updates) {
+                    val now=SystemClock.elapsedRealtime();if(now-previous<400 && !p.processing)continue;previous=now
+                    record=record.copy(state=(if(p.processing)TaskState.PROCESSING else TaskState.DOWNLOADING).name,bytes=p.bytes,total=p.total,speed=p.speed,eta=p.eta,updatedAt=System.currentTimeMillis())
+                    dao.put(record)
+                    foreground("${record.status.label} · ${record.title.take(45)}" + (p.fraction?.let{" · ${(it*100).toInt()}%"} ?: ""),p.processing)
                 }
             }
+            val file=app.engine.download(task.id,task.source,Quality.valueOf(task.quality),task.authentication,info){updates.trySend(it)}
+            updates.close();updater.join();updater=null
             record=record.copy(state=TaskState.SAVING.name);dao.put(record);foreground("保存至系统媒体库",true)
             MediaPublisher(this,dao).publish(record,file)
         } catch(e: Throwable) {
+            updates.close();updater?.cancelAndJoin()
             withContext(NonCancellable) {
                 if(dao.get(task.id)?.status!=TaskState.COMPLETED) {
                     val cancelled=e is CancellationException
-                    dao.put(record.copy(state=(if(stoppedReason!=null)TaskState.INTERRUPTED else if(cancelled)TaskState.CANCELLED else if(e is LoginNeeded && e.optional)TaskState.WAITING_X_MEDIA else if(e is LoginNeeded)TaskState.WAITING_LOGIN else TaskState.FAILED).name,
+                    dao.put(record.copy(state=(if(stoppedReason!=null)TaskState.INTERRUPTED else if(cancelled)TaskState.CANCELLED else TaskState.FAILED).name,
                         pendingUri=null,error=stoppedReason ?: if(cancelled)null else readableError(e.message ?: "下载失败"),speed=null,eta=null,updatedAt=System.currentTimeMillis()))
                 }
             }
         } finally {
-            networkWatch?.cancel()
+            networkWatch?.cancel();updates.close();updater?.cancel()
             withContext(NonCancellable+Dispatchers.IO){app.engine.cancel(task.id);app.engine.cleanup(task.id)}
             if(wake.isHeld)wake.release()
         }

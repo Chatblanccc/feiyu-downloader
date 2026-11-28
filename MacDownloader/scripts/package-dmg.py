@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Verify the built Mac application and create the drag-to-Applications installer."""
-import argparse
 import json
 import os
 from pathlib import Path
@@ -15,11 +14,8 @@ OUTPUT = ROOT / "outputs"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output-dir', type=Path, default=OUTPUT)
-    output = parser.parse_args().output_dir.expanduser().absolute()
     release = json.loads((PROJECT / "Release.json").read_text())
-    app = output / "飞羽下载.app"
+    app = OUTPUT / "飞羽下载.app"
     with (app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
     if (info["CFBundleIdentifier"] != "io.feather.videodownloader"
@@ -27,8 +23,8 @@ def main():
             or info["CFBundleVersion"] != release["build"]):
         raise SystemExit("Built application identity or version does not match Release.json")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
-    installer = output / f"FeiyuDownload-{release['version']}-macOS-arm64.dmg"
-    with tempfile.TemporaryDirectory(dir=output) as temporary:
+    installer = OUTPUT / f"FeiyuDownload-{release['version']}-macOS-arm64.dmg"
+    with tempfile.TemporaryDirectory(dir=OUTPUT) as temporary:
         directory = Path(temporary)
         profile = directory / "profile"
         profile.mkdir()

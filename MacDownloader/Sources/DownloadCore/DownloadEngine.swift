@@ -42,29 +42,23 @@ public final class DownloadEngine: @unchecked Sendable {
         try validateTools()
         if WeChatBrowserAdapter.supports(url) { return try await WeChatBrowserAdapter.resolve(url) }
         if KuaishouAdapter.supports(url) {
-            return try await KuaishouAdapter(http: http).resolve(url, authentication: authentication)
+            return try await KuaishouAdapter(http: http).resolve(url)
         }
-        let auth = try PreparedAuthentication(authentication, for: url)
+        let auth = try PreparedAuthentication(authentication)
         defer { auth.removeTemporaryFiles() }
-        let arguments = commonArguments(for: url) + auth.arguments + ["--dump-single-json", "--skip-download", "--", url.absoluteString]
+        let arguments = commonArguments + auth.arguments + ["--dump-single-json", "--skip-download", "--", url.absoluteString]
         do {
             let result = try await runner.run(command(arguments: arguments, timeout: 90), onOutput: { _ in })
-            try check(result, sourceURL: url)
+            try check(result)
             try Task.checkCancellation()
             return try autoreleasepool { try Self.decodeMetadata(result.stdout, sourceURL: url) }
         } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
             guard DouyinBrowserAdapter.supports(url) else { throw error }
-            // Keep an authorized Douyin session when switching extractors.
-            do {
-                if let browserResolver { return try await browserResolver(url) }
-                return try await DouyinBrowserAdapter.resolve(url: url, authentication: authentication)
-            } catch let fallbackError {
-                try Task.checkCancellation()
-                if (error as? DownloadError)?.requiresSiteLogin == true { throw error }
-                throw fallbackError
-            }
+            // Public-page fallback uses a fresh, non-persistent system browser session.
+            if let browserResolver = browserResolver { return try await browserResolver(url) }
+            return try await DouyinBrowserAdapter.resolve(url: url)
         }
     }
 
@@ -79,7 +73,7 @@ public final class DownloadEngine: @unchecked Sendable {
         do { try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true) }
         catch { throw DownloadError.invalidDirectory }
         guard FileManager.default.isWritableFile(atPath: destination.path) else { throw DownloadError.invalidDirectory }
-        let auth = try PreparedAuthentication(authentication, for: metadata.sourceURL)
+        let auth = try PreparedAuthentication(authentication)
         defer { auth.removeTemporaryFiles() }
         let output = StructuredDownloadOutput(onProgress: onProgress)
         var formatSelector = quality.formatSelector
@@ -111,7 +105,7 @@ public final class DownloadEngine: @unchecked Sendable {
         let outputTemplate = quality == .audio
             ? "%(title).180B [%(id)s] · 音频.%(ext)s"
             : "%(title).180B [%(id)s].%(ext)s"
-        var arguments = commonArguments(for: metadata.sourceURL) + auth.arguments + [
+        var arguments = commonArguments + auth.arguments + [
             "--no-simulate", "--quiet", "--newline", "--progress", "--progress-delta", "0.5",
             // Fetch independent HLS/DASH fragments in parallel. Ordinary HTTP files
             // keep the native downloader, and --continue retains partial downloads.
@@ -140,7 +134,7 @@ public final class DownloadEngine: @unchecked Sendable {
         let result = try await runner.run(command(arguments: arguments, timeout: safetyLimits.totalTimeout, isDownload: true)) { line in
             output.consume(line.line)
         }
-        try check(result, sourceURL: metadata.sourceURL)
+        try check(result)
         // A successful helper exit plus its verified after_move file is the
         // commit point. A later cancellation must not discard the saved result.
         guard let finalURL = output.finalFileURL,
@@ -153,13 +147,9 @@ public final class DownloadEngine: @unchecked Sendable {
         return DownloadResult(fileURL: finalURL)
     }
 
-    private func commonArguments(for url: URL) -> [String] {
-        var arguments = ["--ignore-config", "--no-plugin-dirs"]
-        if LoginSite.isXPost(url), let directory = tools.xPluginDirectory {
-            arguments += ["--plugin-dirs", directory.path]
-        }
-        arguments += [
-            "--no-cache-dir", "--no-playlist", "--playlist-items", "1",
+    private var commonArguments: [String] {
+        var arguments = [
+            "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-playlist", "--playlist-items", "1",
             "--socket-timeout", "30", "--retries", "3", "--fragment-retries", "3",
             "--ffmpeg-location", tools.ffmpeg.deletingLastPathComponent().path,
             "--no-js-runtimes"
@@ -196,16 +186,9 @@ public final class DownloadEngine: @unchecked Sendable {
         }
     }
 
-    private func check(_ result: ProcessResult, sourceURL: URL) throws {
+    private func check(_ result: ProcessResult) throws {
         if result.exitCode != 0 {
-            let detail = String(decoding: result.stderr, as: UTF8.self)
-            if LoginSite.isXPost(sourceURL), tools.xPluginDirectory != nil,
-               let primary = detail.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("ERROR:") }),
-               primary.range(of: #"^ERROR: \[twitter\+feiyu\] [0-9]+: FEIYU_X_(GUEST|ACCOUNT)_UNAVAILABLE$"#, options: .regularExpression) != nil {
-                if primary.hasSuffix("FEIYU_X_GUEST_UNAVAILABLE") { throw DownloadError.xGuestUnavailable }
-                if primary.hasSuffix("FEIYU_X_ACCOUNT_UNAVAILABLE") { throw DownloadError.xAccountUnavailable }
-            }
-            throw DownloadError.processFailed(result.exitCode, detail)
+            throw DownloadError.processFailed(result.exitCode, String(decoding: result.stderr, as: UTF8.self))
         }
     }
 
@@ -311,43 +294,36 @@ private struct PreparedAuthentication {
     let arguments: [String]
     let temporaryDirectory: URL?
 
-    init(_ source: CookieSource, for url: URL) throws {
-        let content: String
+    init(_ source: CookieSource) throws {
         switch source {
         case .none:
             arguments = ["--no-cookies", "--no-cookies-from-browser"]
             temporaryDirectory = nil
-            return
         case .browser(let browser):
             arguments = ["--no-cookies", "--cookies-from-browser", browser.rawValue]
             temporaryDirectory = nil
-            return
-        case .site(let site, let cookies):
-            guard LoginSite.identify(url) == site else { throw DownloadError.invalidCookieFile }
-            content = try site.scopedCookies(cookies)
         case .netscapeFile(let file):
             guard file.isFileURL, FileManager.default.isReadableFile(atPath: file.path),
                   let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
                   ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= 16 * 1_024 * 1_024,
-                  let fileText = try? String(contentsOf: file, encoding: .utf8),
-                  fileText.prefix(1_024).contains("Netscape HTTP Cookie File") || fileText.prefix(1_024).contains("HTTP Cookie File") else {
+                  let content = try? String(contentsOf: file, encoding: .utf8),
+                  content.prefix(1_024).contains("Netscape HTTP Cookie File") || content.prefix(1_024).contains("HTTP Cookie File") else {
                 throw DownloadError.invalidCookieFile
             }
-            content = fileText
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("FeatherCookies-" + UUID().uuidString, isDirectory: true)
+            let copied = directory.appendingPathComponent("cookies.txt")
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                       attributes: [.posixPermissions: 0o700])
+                try content.write(to: copied, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copied.path)
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                throw DownloadError.invalidCookieFile
+            }
+            arguments = ["--no-cookies-from-browser", "--cookies", copied.path]
+            temporaryDirectory = directory
         }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("FeatherCookies-" + UUID().uuidString, isDirectory: true)
-        let copied = directory.appendingPathComponent("cookies.txt")
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                   attributes: [.posixPermissions: 0o700])
-            try content.write(to: copied, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copied.path)
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw DownloadError.invalidCookieFile
-        }
-        arguments = ["--no-cookies-from-browser", "--cookies", copied.path]
-        temporaryDirectory = directory
     }
 
     func removeTemporaryFiles() {

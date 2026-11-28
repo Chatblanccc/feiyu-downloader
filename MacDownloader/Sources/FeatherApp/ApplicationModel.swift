@@ -36,13 +36,6 @@ struct DownloadItem: Identifiable, Codable, Sendable {
     var detail = ""
     var fileURL: URL?
     var error: String?
-    enum XAccountRetry: String, Codable, Sendable { case available, requested, used }
-    var xAccountRetry: XAccountRetry?
-    var canTryXAccount: Bool {
-        guard state == .failed, LoginSite.isXPost(URL(string: source)) else { return false }
-        // Old versions stored the friendly error text but no recovery action.
-        return xAccountRetry == .available || (xAccountRetry == nil && error == DownloadError.xMediaVisibilityMessage)
-    }
 }
 
 enum AppTools {
@@ -71,8 +64,7 @@ enum AppTools {
     static var paths: ToolPaths {
         ToolPaths(ytDLP: directory.appendingPathComponent("yt-dlp"),
                   ffmpeg: directory.appendingPathComponent("ffmpeg"),
-                  deno: directory.appendingPathComponent("deno"),
-                  xPluginDirectory: Bundle.main.resourceURL?.appendingPathComponent("yt-dlp-plugins", isDirectory: true))
+                  deno: directory.appendingPathComponent("deno"))
     }
     static func makeEngine() -> DownloadEngine {
         let cache = (testDataDirectory?.appendingPathComponent("Cache", isDirectory: true) ??
@@ -116,28 +108,16 @@ final class ProgressMailbox: @unchecked Sendable {
 
 @MainActor final class ApplicationModel: ObservableObject {
     let subtitleFeature = SubtitleFeature()
-    @Published var shareText = "" {
-        didSet {
-            guard preview != nil || previewError != nil || isResolving || attemptedXPreview != nil,
-                  ShareLinkParser.urls(in: oldValue).first != extractedURLs.first else { return }
-            cancelPreview()
-            preview = nil
-            previewError = nil
-            xPreviewRecovery = nil
-            attemptedXPreview = nil
-        }
-    }
+    @Published var shareText = ""
     @Published var quality: DownloadQuality = .best
     @Published var preview: VideoMetadata?
     @Published private(set) var isResolving = false
     @Published private(set) var isCancellingPreview = false
     @Published var previewError: String?
-    @Published private(set) var xPreviewRecovery: URL?
-    private var attemptedXPreview: URL?
     @Published var items: [DownloadItem] = []
     @Published var destination: URL
-    let siteLogins: SiteLogins
-    private var previewUsedLogin = false
+    @Published var cookieSource: CookieSource = .none
+    @Published var cookieLabel = "不使用登录凭据"
     @Published var showSettings = false
     @Published var showAbout = false
     @Published var selectedSection: SidebarSection = .all
@@ -170,10 +150,11 @@ final class ProgressMailbox: @unchecked Sendable {
     private var previewTask: Task<Void, Never>?
     private var activeID: UUID?
     private var metadataCache: [UUID: VideoMetadata] = [:]
+    private var authenticationCache: [UUID: CookieSource] = [:]
     private struct PreviewRequest {
         let id = UUID()
         let input: String
-        let xAccountRetry: Bool
+        let authentication: CookieSource
     }
     private var pendingPreview: PreviewRequest?
     private var previewID: UUID?
@@ -182,9 +163,8 @@ final class ProgressMailbox: @unchecked Sendable {
     private var progressTask: Task<Void, Never>?
     private var isShuttingDown = false
 
-    init(engine: any DownloadServing = AppTools.makeEngine(), historyFile: URL? = nil, siteLogins: SiteLogins? = nil) {
+    init(engine: any DownloadServing = AppTools.makeEngine(), historyFile: URL? = nil) {
         self.engine = engine
-        self.siteLogins = siteLogins ?? SiteLogins()
         destination = AppTools.preferences?.url(forKey: "downloadDirectory") ?? AppTools.downloadsDirectory
         historyURL = historyFile ?? AppTools.supportDirectory.appendingPathComponent("history.json")
         completionStore = DownloadCompletionStore(historyURL: historyURL)
@@ -256,17 +236,11 @@ final class ProgressMailbox: @unchecked Sendable {
         previewError = nil
     }
 
-    func resolvePreview(withXAccount: Bool = false) {
+    func resolvePreview() {
         guard hasInput, !isShuttingDown else { return }
-        if withXAccount {
-            guard let url = xPreviewRecovery, url == extractedURLs.first, LoginSite.isXPost(url) else { return }
-            attemptedXPreview = url
-        }
-        xPreviewRecovery = nil
         // Repeated menu/keyboard requests replace one waiting request, never spawn another
         // browser while a previous preview or worker resolver is still cleaning up.
-        pendingPreview = PreviewRequest(input: shareText, xAccountRetry: withXAccount)
-        previewUsedLogin = false
+        pendingPreview = PreviewRequest(input: shareText, authentication: cookieSource)
         preview = nil
         previewError = nil
         isResolving = true
@@ -285,37 +259,26 @@ final class ProgressMailbox: @unchecked Sendable {
         isResolving = true
         isCancellingPreview = false
         let engine = self.engine
-        let logins = siteLogins
         previewTask = Task { [weak self] in
-            let outcome: Result<(VideoMetadata, Bool), Error>
+            let outcome: Result<VideoMetadata, Error>
             do {
-                let url = ShareLinkParser.urls(in: request.input).first
-                let result = try await SiteLoginFlow.run(url: url, signInForXPost: request.xAccountRetry,
-                                                        saved: { try logins.saved($0) },
-                                                        request: { try await logins.request($0, replacing: $1, post: url) }) { auth in
-                    try await engine.resolve(shareText: request.input, authentication: auth)
-                }
+                let metadata = try await engine.resolve(shareText: request.input, authentication: request.authentication)
                 try Task.checkCancellation()
-                outcome = .success(result)
+                outcome = .success(metadata)
             } catch { outcome = .failure(error) }
             // The model is not retained across the engine await.
             self?.finishPreview(request.id, outcome: outcome, cancelled: Task.isCancelled)
         }
     }
 
-    private func finishPreview(_ id: UUID, outcome: Result<(VideoMetadata, Bool), Error>, cancelled: Bool) {
+    private func finishPreview(_ id: UUID, outcome: Result<VideoMetadata, Error>, cancelled: Bool) {
         guard previewID == id else { return }
         previewTask = nil
         previewID = nil
         if !cancelled, !isShuttingDown {
             switch outcome {
-            case .success(let (metadata, usedLogin)):
-                preview = metadata
-                previewUsedLogin = usedLogin
-            case .failure(let error):
-                previewError = Self.message(for: error)
-                if let url = extractedURLs.first, url != attemptedXPreview, LoginSite.isXPost(url),
-                   (error as? DownloadError)?.hasAmbiguousXMedia == true { xPreviewRecovery = url }
+            case .success(let metadata): preview = metadata
+            case .failure(let error): previewError = Self.message(for: error)
             }
         }
         isCancellingPreview = false
@@ -405,7 +368,8 @@ final class ProgressMailbox: @unchecked Sendable {
                                 directory: destination)
         item.detail = "下载到 \(destination.lastPathComponent)"
         items.insert(item, at: 0)
-        if let metadata, !previewUsedLogin { metadataCache[item.id] = metadata }
+        if let metadata { metadataCache[item.id] = metadata }
+        authenticationCache[item.id] = cookieSource
     }
 
     private func startNext() {
@@ -414,35 +378,24 @@ final class ProgressMailbox: @unchecked Sendable {
         let id = item.id
         activeID = id
         isWorkerResolving = true
-        let xAccountRetry = item.xAccountRetry == .requested && LoginSite.isXPost(URL(string: item.source))
-        update(id) {
-            $0.state = .resolving; $0.detail = "正在获取视频信息…"; $0.error = nil; $0.fraction = nil
-            if xAccountRetry { $0.xAccountRetry = .used }
-        }
-        let logins = siteLogins
+        update(id) { $0.state = .resolving; $0.detail = "正在获取视频信息…"; $0.error = nil; $0.fraction = nil }
+        let auth = authenticationCache[id] ?? .none
         let selectedQuality = DownloadQuality(rawValue: item.quality) ?? .best
         let cached = metadataCache[id]
         let engine = self.engine
         let receipts = completionStore
         worker = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let url = URL(string: item.source)
-                let (result, _) = try await SiteLoginFlow.run(url: url, signInForXPost: xAccountRetry,
-                                                              saved: { try await logins.saved($0) },
-                                                              request: { try await logins.request($0, replacing: $1, post: url) }) { auth in
-                    try Task.checkCancellation()
-                    let metadata: VideoMetadata
-                    // A refreshed login can change the media URL. Resolve again after authenticating.
-                    if let cached, auth == .none { metadata = cached }
-                    else { metadata = try await engine.resolve(shareText: item.source, authentication: auth) }
-                    try Task.checkCancellation()
-                    await self?.workerResolved(id, metadata: metadata)
-                    let mailbox = ProgressMailbox()
-                    await self?.startProgressUpdates(id, mailbox: mailbox)
-                    defer { mailbox.close() }
-                    return try await engine.download(metadata: metadata, quality: selectedQuality, directory: item.directory,
-                                                     authentication: auth, onProgress: { mailbox.submit($0) })
-                }
+                let metadata: VideoMetadata
+                if let cached { metadata = cached }
+                else { metadata = try await engine.resolve(shareText: item.source, authentication: auth) }
+                try Task.checkCancellation()
+                await self?.workerResolved(id, metadata: metadata)
+                let mailbox = ProgressMailbox()
+                await self?.startProgressUpdates(id, mailbox: mailbox)
+                defer { mailbox.close() }
+                let result = try await engine.download(metadata: metadata, quality: selectedQuality, directory: item.directory,
+                                                       authentication: auth, onProgress: { mailbox.submit($0) })
                 // Persist the completed result before waiting for the UI actor. A slow
                 // or interrupted window must not lose an already saved video's state.
                 // A successful engine return commits completion even when cancellation
@@ -474,18 +427,8 @@ final class ProgressMailbox: @unchecked Sendable {
         guard activeID == id else { return }
         if cancelled {
             update(id) { $0.state = .cancelled; $0.detail = "下载已取消"; $0.fraction = nil }
-        } else if let issue = error as? LoginIssue, case .dismissed = issue {
-            update(id) { $0.state = .cancelled; $0.detail = issue.localizedDescription; $0.fraction = nil }
         } else {
-            update(id) {
-                $0.state = Self.wasStopped(error) ? .stopped : .failed
-                $0.error = Self.message(for: error)
-                $0.detail = "任务已结束，需要时可手动重试"
-                $0.fraction = nil
-                if $0.xAccountRetry != .used {
-                    $0.xAccountRetry = (error as? DownloadError)?.hasAmbiguousXMedia == true ? .available : nil
-                }
-            }
+            update(id) { $0.state = Self.wasStopped(error) ? .stopped : .failed; $0.error = Self.message(for: error); $0.detail = "任务已结束，不会自动重试；需要时点击重试"; $0.fraction = nil }
         }
     }
 
@@ -501,6 +444,7 @@ final class ProgressMailbox: @unchecked Sendable {
         guard activeID == id else { return }
         stopProgressUpdates()
         metadataCache[id] = nil
+        authenticationCache[id] = nil
         activeID = nil
         isWorkerResolving = false
         worker = nil
@@ -550,19 +494,16 @@ final class ProgressMailbox: @unchecked Sendable {
             worker?.cancel()
         } else {
             update(id) { $0.state = .cancelled; $0.detail = "已移出等待队列"; $0.fraction = nil }
+            authenticationCache[id] = nil
             metadataCache[id] = nil
         }
         persist()
     }
 
-    func retry(_ id: UUID, withXAccount: Bool = false) {
+    func retry(_ id: UUID) {
         guard activeID != id, let item = items.first(where: { $0.id == id }), item.state.canRetry else { return }
-        guard !withXAccount || item.canTryXAccount else { return }
-        update(id) {
-            $0.state = .queued; $0.error = nil; $0.detail = "等待重新下载"; $0.fraction = nil
-            if withXAccount { $0.xAccountRetry = .requested }
-            else { $0.quality = quality.rawValue; $0.directory = destination }
-        }
+        update(id) { $0.state = .queued; $0.error = nil; $0.detail = "等待重新下载"; $0.fraction = nil; $0.quality = quality.rawValue; $0.directory = destination }
+        authenticationCache[id] = cookieSource
         persist()
         startNext()
     }
@@ -572,6 +513,7 @@ final class ProgressMailbox: @unchecked Sendable {
         items.removeAll { $0.id == id }
         completionStore.remove(id: id)
         metadataCache[id] = nil
+        authenticationCache[id] = nil
         persist()
     }
 
@@ -602,6 +544,23 @@ final class ProgressMailbox: @unchecked Sendable {
         }
     }
 
+    func setNoCookies() { cookieSource = .none; cookieLabel = "不使用登录凭据" }
+    func setBrowser(_ browser: Browser) {
+        cookieSource = .browser(browser)
+        cookieLabel = "使用 \(browser.displayName) 登录状态"
+    }
+    func importCookies() {
+        let panel = NSOpenPanel()
+        panel.title = "导入 Netscape 格式 cookies 文件"
+        panel.prompt = "导入"
+        panel.allowedContentTypes = [.plainText]
+        panel.allowsOtherFileTypes = true
+        if panel.runModal() == .OK, let url = panel.url {
+            cookieSource = .netscapeFile(url)
+            cookieLabel = "cookies 文件：\(url.lastPathComponent)"
+        }
+    }
+
     private func update(_ id: UUID, _ mutation: (inout DownloadItem) -> Void) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         mutation(&items[index])
@@ -616,7 +575,17 @@ final class ProgressMailbox: @unchecked Sendable {
     static func platformName(for url: URL) -> String {
         let host = (url.host ?? "").lowercased()
         if WeChatBrowserAdapter.supports(url) { return host == "mp.weixin.qq.com" ? "微信公众号" : "微信视频号" }
-        if let site = LoginSite.identify(url) ?? LoginSite.allCases.first(where: { $0.owns(domain: host) }) { return site.name }
+        if host.contains("bilibili") || host == "b23.tv" { return "哔哩哔哩" }
+        if host.contains("youtube") || host == "youtu.be" { return "YouTube" }
+        if host.contains("douyin") || host.contains("iesdouyin") { return "抖音" }
+        if host.contains("tiktok") { return "TikTok" }
+        if host.contains("xiaohongshu") || host.contains("xhslink") { return "小红书" }
+        if host.contains("kuaishou") || host.contains("kwai") { return "快手" }
+        if host.contains("twitter") || host == "x.com" { return "X" }
+        if host.contains("instagram") { return "Instagram" }
+        if host.contains("facebook") || host == "fb.watch" { return "Facebook" }
+        if host.contains("vimeo") { return "Vimeo" }
+        if host.contains("weibo") { return "微博" }
         return host.isEmpty ? "视频链接" : host
     }
     static func progressLabel(_ status: String) -> String {

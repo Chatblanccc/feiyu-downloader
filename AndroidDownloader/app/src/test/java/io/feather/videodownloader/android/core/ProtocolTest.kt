@@ -22,7 +22,6 @@ class ProtocolTest {
     @Test(expected=IllegalStateException::class) fun liveVideoIsRejected(){DownloadEngine.decode("{\"id\":\"a\",\"title\":\"live\",\"is_live\":true}")}
     @Test(expected=IllegalStateException::class) fun playlistIsRejected(){DownloadEngine.decode("{\"id\":\"a\",\"title\":\"list\",\"entries\":[]}")}
     @Test fun metadataHasBoundedSortedQualities(){val m=DownloadEngine.decode("{\"id\":\"a\",\"title\":\"视频\",\"formats\":[{\"height\":720},{\"height\":1080},{\"height\":720}]}");assertEquals(listOf(1080,720),m.heights)}
-    @Test fun portraitResolutionUsesShortEdge(){val m=DownloadEngine.decode("{\"id\":\"portrait\",\"title\":\"竖屏\",\"formats\":[{\"width\":720,\"height\":1280},{\"width\":576,\"height\":1024},{\"width\":1920,\"height\":1080}]}");assertEquals(listOf(1080,720,576),m.heights);assertEquals(720,org.json.JSONObject(m.raw!!).getJSONArray("formats").getJSONObject(0).getInt("feiyu_resolution"))}
     @Test fun cookieDomainsCannotLeakToOtherSites(){assertTrue(CookieVault.allowed(Site.DOUYIN,"www.douyin.com"));assertFalse(CookieVault.allowed(Site.DOUYIN,"douyin.com.evil.test"));assertFalse(CookieVault.allowed(Site.X,"youtube.com"))}
     @Test fun errorsDoNotPrintSignedURLs(){assertFalse(readableError("failed https://cdn.example/a?token=secret").contains("secret"))}
 }

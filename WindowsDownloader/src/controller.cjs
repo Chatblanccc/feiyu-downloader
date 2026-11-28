@@ -5,9 +5,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const crypto = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
-const { wechatSite } = require('./wechat.cjs');
-const { loginSite, siteName } = require('./core/site');
-const { DownloadManager, DownloadError, authentication, parseShareLinks, atomicJSON } = require('./core');
+const { DownloadManager, parseShareLinks, atomicJSON } = require('./core');
 const ACTIVE = new Set(['preparing', 'running']);
 const DEFAULT_STYLE = { fontScale: 1, colorHex: 'FFFFFF', position: 'bottom' };
 const copy = x => JSON.parse(JSON.stringify(x));
@@ -24,13 +22,13 @@ function style(value = DEFAULT_STYLE) {
   return { fontScale: value.fontScale, colorHex: value.colorHex.toUpperCase(), position: value.position };
 }
 class FeatherController extends EventEmitter {
-  constructor({ dataDirectory, downloadDirectory, tools, version = require('../package.json').version, engine, environment, sessionAuthentication, sessionMetadata, anonymousMetadata, clearSession } = {}) {
-    super(); Object.assign(this, { dataDirectory, tools, version, environment, clearSession });
+  constructor({ dataDirectory, downloadDirectory, tools, version = '0.3.2', engine, environment, sessionAuthentication, sessionMetadata, anonymousMetadata } = {}) {
+    super(); Object.assign(this, { dataDirectory, tools, version, environment });
     this.settingsFile = path.join(dataDirectory, 'settings.json'); this.subtitlesFile = path.join(dataDirectory, 'subtitle-history.json');
-    this.settings = { destination: downloadDirectory, quality: 'best', browser: 'none', cookiesFile: '', siteSources: Object.create(null), style: { ...DEFAULT_STYLE } };
-    this.downloads = new DownloadManager({ tools, dataDirectory, downloadDirectory, environment, sessionAuthentication, sessionMetadata, anonymousMetadata, siteAuthentication: url => this.siteSource(url) });
+    this.settings = { destination: downloadDirectory, quality: 'best', browser: 'none', cookiesFile: '', style: { ...DEFAULT_STYLE } };
+    this.downloads = new DownloadManager({ tools, dataDirectory, downloadDirectory, environment, sessionAuthentication, sessionMetadata, anonymousMetadata });
     this.subtitleEngine = engine; this.subtitleTasks = []; this.subtitleProgress = null; this.models = { status: 'not-ready', progress: null, ready: false, error: null, languages: [] };
-    this.siteUpdates=new Map(); this.settingsWrites = Promise.resolve(); this.pendingPreview = null; this.previewURL = null; this.previewLogin = null; this.previewResult = null; this.previewGeneration = 0; this.activeSubtitle = null; this.activePreparation = null; this.writeChain = Promise.resolve(); this.closing = false;
+    this.previewResult = null; this.previewGeneration = 0; this.activeSubtitle = null; this.activePreparation = null; this.writeChain = Promise.resolve(); this.closing = false;
     this.downloads.on('change', () => this.changed()); this.downloads.on('warning', error => { this.notice = message(error); this.changed(); });
   }
   async init() {
@@ -41,17 +39,10 @@ class FeatherController extends EventEmitter {
       if (['best', 'p1080', 'p720', 'audio'].includes(saved.quality)) this.settings.quality = saved.quality;
       if (['none', 'chrome', 'edge', 'firefox', 'file', 'session'].includes(saved.browser)) this.settings.browser = saved.browser;
       if (typeof saved.cookiesFile === 'string' && path.isAbsolute(saved.cookiesFile)) this.settings.cookiesFile = saved.cookiesFile;
-      for (const [key, source] of Object.entries(saved.siteSources || {})) {
-        if (loginSite('https://' + key) !== key) continue;
-        try {
-          const auth = authentication(source);
-          if (['file','session'].includes(auth.type)) this.settings.siteSources[key] = auth;
-        } catch { /* Ignore a single invalid remembered site. */ }
-      }
       if (saved.style) this.settings.style = style(saved.style);
     }
     await this.downloads.init();
-    await this.downloads.setOptions({ downloadDirectory: this.settings.destination, quality: this.settings.quality, authentication: {type:'auto'} });
+    await this.downloads.setOptions({ downloadDirectory: this.settings.destination, quality: this.settings.quality, authentication: this.authentication(false) });
     const module = await import(pathToFileURL(path.join(__dirname, 'subtitles/engine.mjs')).href);
     this.engineModule = module;
     if (!this.subtitleEngine) this.subtitleEngine = module.createSubtitleEngine({ tools: this.tools, modelDirectory: path.join(this.dataDirectory, 'models') });
@@ -66,8 +57,16 @@ class FeatherController extends EventEmitter {
     }
     await this.refreshModels(); await this.persistSubtitles(); this.changed(); return this;
   }
+  authentication(strict = true) {
+    if (this.settings.browser === 'session') return { type: 'session' };
+    if (this.settings.browser === 'file') {
+      if (!this.settings.cookiesFile) { if (strict) throw new Error('请先选择 Cookie 文件。'); return { type: 'none' }; }
+      return { type: 'file', path: this.settings.cookiesFile };
+    }
+    return this.settings.browser === 'none' ? { type: 'none' } : { type: 'browser', browser: this.settings.browser };
+  }
   snapshot() {
-    return copy({ loginRequests:this.loginRequests(), settings: this.settings, downloads: this.downloads.snapshot().tasks, preview: this.previewResult, previewing: this.downloads.snapshot().previewing,
+    return copy({ settings: this.settings, downloads: this.downloads.snapshot().tasks, preview: this.previewResult, previewing: this.downloads.snapshot().previewing,
       subtitles: this.subtitleTasks, subtitleProgress: this.subtitleProgress, models: this.models, toolsReady: this.toolsReady !== false, version: this.version, notice: this.notice || null });
   }
   changed() { if (!this.closing) this.emit('change', this.snapshot()); }
@@ -77,125 +76,19 @@ class FeatherController extends EventEmitter {
     if ('browser' in value) { if (!['none', 'chrome', 'edge', 'firefox', 'file', 'session'].includes(value.browser)) throw new Error('浏览器选项无效。'); this.settings.browser = value.browser; }
     if ('cookiesFile' in value) { if (value.cookiesFile && !path.isAbsolute(value.cookiesFile)) throw new Error('请选择有效 Cookie 文件。'); this.settings.cookiesFile = value.cookiesFile; }
     if ('style' in value) this.settings.style = style(value.style);
-    const saved = copy(this.settings);
-    this.settingsWrites = this.settingsWrites.catch(() => {}).then(() => atomicJSON(this.settingsFile, saved));
-    await this.settingsWrites; await this.downloads.setOptions({ downloadDirectory: this.settings.destination, quality: this.settings.quality, authentication: {type:'auto'} }); this.changed(); return this.snapshot();
+    await atomicJSON(this.settingsFile, this.settings); await this.downloads.setOptions({ downloadDirectory: this.settings.destination, quality: this.settings.quality, authentication: this.authentication(false) }); this.changed(); return this.snapshot();
   }
-  setComposerText(text) {
-    const sites=new Map(), links=parseShareLinks(text);
-    if (this.previewURL && this.previewURL!==links[0]) {
-      this.previewGeneration++;
-      this.previewURL=null; this.pendingPreview=null; this.previewResult=null;
-      this.previewLogin?.abort(); this.downloads.cancelPreview(); this.changed();
-    }
-    for (const url of links) {
-      const site=loginSite(url);
-      const name=wechatSite(url) || siteName(site) || new URL(url).hostname;
-      const key=site || 'public:'+name;
-      if (!sites.has(key)) sites.set(key,{site,name,url,count:0});
-      sites.get(key).count++;
-    }
-    return {count:links.length, sites:[...sites.values()]};
-  }
-  loginRequests() {
-    const waiting = this.downloads.tasks.filter(task => task.status==='waitingLogin').reverse()
-      .map(task => ({id:task.id, url:task.sourceURL, site:loginSite(task.sourceURL)}));
-    if (this.pendingPreview) waiting.unshift(this.pendingPreview);
-    return waiting;
-  }
-  async siteSource(url) {
-    const site=loginSite(url);
-    while (this.siteUpdates.has(site)) await this.siteUpdates.get(site);
-    return this.settings.siteSources[site];
-  }
-  async setSiteSource(url, source) {
-    const site = loginSite(url);
-    if (!site) throw new Error('请输入视频网站的 HTTPS 链接。');
-    if (source && !['session','file'].includes(source.type)) throw new DownloadError('invalidAuthentication');
-    const auth = source ? authentication(source) : null;
-    const update = (this.siteUpdates.get(site) || Promise.resolve()).catch(()=>{}).then(async()=>{
-      const old=this.settings.siteSources[site];
-      if (isDeepStrictEqual(old,auth)) return;
-      this.downloads.engine.invalidateSite?.(site);
-      if(auth) this.settings.siteSources[site]=auth;
-      else delete this.settings.siteSources[site];
-      try { await this.saveSettings(); }
-      catch(error) {
-        if(old) this.settings.siteSources[site]=old;
-        else delete this.settings.siteSources[site];
-        throw error;
-      }
-      if(old?.type==='session') await this.clearSession?.(url,old.profile);
-    });
-    this.siteUpdates.set(site,update);
-    try { await update; }
-    finally { if(this.siteUpdates.get(site)===update) this.siteUpdates.delete(site); }
-  }
-  async handleLogin(id, authorize) {
-    let request = this.loginRequests().find(row => row.id===id);
-    if (!request && authorize && await this.downloads.requestXLogin(id)) {
-      request = this.loginRequests().find(row => row.id===id);
-    }
-    if (!request) return;
-    const previewLogin=request.id===this.pendingPreview?.id ? new AbortController() : null;
-    if (previewLogin) this.previewLogin=previewLogin;
-    let confirmed;
-    try { confirmed = authorize ? await authorize(request.url,{signal:previewLogin?.signal}) : false; }
-    finally { if (this.previewLogin===previewLogin) this.previewLogin=null; }
-    if (this.closing) return;
-    const waiting = this.loginRequests().filter(row => row.site===request.site);
-    // A cancelled or replaced operation cannot grant access while its window was open.
-    if (!waiting.some(row => row.id===id)) {
-      if(confirmed) await this.clearSession?.(request.url,confirmed.profile);
-      return;
-    }
-    await this.finishLogin(request.url, confirmed, waiting);
-    return !!confirmed;
-  }
-  async finishLogin(url, confirmed, waiting = this.loginRequests().filter(row => row.site===loginSite(url))) {
-    if (confirmed) await this.setSiteSource(url, confirmed);
-    for (const row of waiting) {
-      if (row.id===this.pendingPreview?.id) {
-        const preview = this.pendingPreview; this.pendingPreview = null;
-        if (confirmed) {
-          const generation=this.previewGeneration+1;
-          try { await this.preview({text:preview.url}, true); }
-          catch (error) { if(this.previewGeneration===generation) this.previewResult = {error:message(error)}; }
-        } else this.previewResult = {error:'已取消登录。'};
-      } else if (confirmed) await this.downloads.resumeLogin(row.id);
-      else await this.downloads.cancel(row.id);
-    }
-    this.changed();
-  }
-  async preview({ text = '' } = {}, resumed = false) {
-    const [url]=parseShareLinks(text);
-    const generation = ++this.previewGeneration; this.previewURL=url; this.previewResult = null; this.pendingPreview = null; this.changed();
-    try {
-      if (!url) throw new DownloadError('noURL');
-      const result = await this.downloads.preview(url, { authentication: {type:'auto'} });
-      if (generation === this.previewGeneration) {
-        const { title, duration, extractor, availableHeights, isLive, id } = result;
-        this.previewResult = { title, duration, extractor, availableHeights, isLive, id };
-      }
-    } catch (error) {
-      if (generation!==this.previewGeneration) return null;
-      if (!['loginRequired','xAccountRetry'].includes(error.code)) {
-        this.previewResult={error:message(error)};
-        throw error;
-      }
-      const optional=error.code==='xAccountRetry';
-      if (resumed) throw new DownloadError(optional?'xMediaStillMissing':'loginRejected');
-      const url=parseShareLinks(text)[0];
-      this.pendingPreview={id:'preview-'+generation,url,site:loginSite(url),optional};
-      this.previewResult=optional?{error:error.message,accountRetry:this.pendingPreview.id}:{error:'等待登录该网站。'};
-    } finally { this.changed(); }
+  async preview({ text = '' } = {}) {
+    const generation = ++this.previewGeneration; this.previewResult = null; this.changed();
+    const result = await this.downloads.preview(text, { authentication: this.authentication() });
+    if (generation === this.previewGeneration) { const { title, duration, extractor, availableHeights, isLive, id } = result; this.previewResult = { title, duration, extractor, availableHeights, isLive, id }; this.changed(); }
     return this.previewResult;
   }
   async addDownloads({ text = '' } = {}) {
     const links = parseShareLinks(text); if (!links.length) throw new Error('没有找到有效视频链接。'); if (links.length > 50) throw new Error('每次最多添加 50 条链接。');
-    const ids = []; for (const link of links) ids.push(await this.downloads.add(link, { quality: this.settings.quality, directory: this.settings.destination, authentication: {type:'auto'} })); return ids;
+    const ids = []; for (const link of links) ids.push(await this.downloads.add(link, { quality: this.settings.quality, directory: this.settings.destination, authentication: this.authentication() })); return ids;
   }
-  async retryDownload(id) { return this.downloads.retry(id, { authentication: {type:'auto'} }); }
+  async retryDownload(id) { return this.downloads.retry(id, { authentication: this.authentication() }); }
   async persistSubtitles() { const rows = copy(this.subtitleTasks.slice(0, 200)); this.writeChain = this.writeChain.catch(() => {}).then(() => atomicJSON(this.subtitlesFile, rows)); return this.writeChain; }
   async refreshModels() {
     const status = await this.subtitleEngine.modelsStatus();
@@ -238,7 +131,7 @@ class FeatherController extends EventEmitter {
     return new Set([...this.downloads.snapshot().tasks.flatMap(x => [x.filePath].filter(Boolean)), ...this.subtitleTasks.flatMap(x => [x.request?.input, ...(x.result?.files || [])].filter(Boolean))].map(p => path.resolve(p)));
   }
   async close() {
-    this.closing = true; this.pendingPreview = null; this.activeSubtitle?.controller.abort(); this.activePreparation?.controller.abort();
+    this.closing = true; this.activeSubtitle?.controller.abort(); this.activePreparation?.controller.abort();
     await Promise.allSettled([this.downloads.close(), this.activeSubtitle?.promise, this.activePreparation?.promise]); await this.persistSubtitles();
   }
 }

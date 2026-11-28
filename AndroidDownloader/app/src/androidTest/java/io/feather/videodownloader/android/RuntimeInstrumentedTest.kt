@@ -22,50 +22,10 @@ class RuntimeInstrumentedTest {
         val qjs=runtime.run("quickjs",listOf("-e","console.log(6*7)"),context.cacheDir,true,"libqjs.so")
         assertTrue(qjs,qjs.contains("42"))
     }
-    @Test fun bundledXPluginLoadsInThePackagedPythonAndDistinguishesGuestFromAccount():Unit=runBlocking {
-        val runtime=NativeRuntime(context)
-        runtime.prepare()
-        assertTrue(runtime.xPostPluginArgs("https://b23.tv/fixture").isEmpty())
-        val args=runtime.xPostPluginArgs("https://x.com/test/status/12345")
-        assertEquals(listOf("--no-plugin-dirs","--plugin-dirs"),args.take(2))
-        val program="""
-            import sys
-            sys.path.insert(0,sys.argv[1])
-            from yt_dlp import YoutubeDL
-            from yt_dlp.globals import plugin_dirs
-            from yt_dlp.plugins import load_all_plugins
-            plugin_dirs.value=[sys.argv[2]]
-            load_all_plugins()
-            from yt_dlp.extractor import get_info_extractor
-            cls=get_info_extractor('Twitter')
-            for active in (False,True):
-                ie=cls(YoutubeDL({'quiet':True,'no_warnings':True}))
-                if active: ie._set_cookie('api.x.com','auth_token','synthetic-approved',secure=True)
-                assert ie.is_logged_in==active
-                try:
-                    ie._graphql_to_legacy({'tweetResult':{'result':{'__typename':'TweetTombstone'}}},'12345')
-                except Exception as exc:
-                    print(str(exc))
-            normal=ie._graphql_to_legacy({'tweetResult':{'result':{'__typename':'Tweet','legacy':{'full_text':'text only'}}}},'12345')
-            assert normal.get('full_text')=='text only'
-        """.trimIndent()
-        val ytdlp=File(context.noBackupFilesDir,"runtime-${BuildConfig.RUNTIME_VERSION}/yt-dlp")
-        val out=runtime.run("x-plugin",listOf("-c",program,ytdlp.path,args.last()),context.cacheDir,true,"libpython.so")
-        assertTrue(out,out.contains("FEIYU_X_GUEST_UNAVAILABLE"))
-        assertTrue(out,out.contains("FEIYU_X_ACCOUNT_UNAVAILABLE"))
-    }
     @Test fun ffmpegLoadsAndHasRequiredMuxers(): Unit=runBlocking {
         val runtime=NativeRuntime(context)
         val result=runtime.run("ffmpeg",listOf("-hide_banner","-muxers"),context.cacheDir,true,"libffmpeg.so")
         assertTrue(result,result.contains("mp4"));assertTrue(result.contains("matroska"))
-    }
-    @Test fun htmlChallengeCannotBeAcceptedAsCompletedVideo():Unit=runBlocking {
-        val file=File(context.cacheDir,"challenge-${UUID.randomUUID()}.mp4")
-        file.writeText("<!doctype html><title>Verify your access</title>")
-        try {
-            val failure=runCatching{(context.applicationContext as FeiyuApp).engine.verifyMedia("invalid-media",file,false)}.exceptionOrNull()
-            assertNotNull("An HTTP 200 challenge document must not become a completed video",failure)
-        }finally{file.delete()}
     }
     @Test fun cancellationReapsTenIndependentProcessGroups(): Unit=runBlocking {
         val runtime=NativeRuntime(context)

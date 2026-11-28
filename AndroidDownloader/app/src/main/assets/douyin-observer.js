@@ -18,7 +18,7 @@
         if(published||id!==target||typeof title!=='string'||!title||!formats.length)return;
         published=true;window.__featherPublished=true;
         const detail={id,title:title.slice(0,2048),duration:Number.isFinite(duration)?duration:0,thumbnail:typeof thumbnail==='string'?thumbnail.slice(0,8192):null,formats:formats.slice(0,12)};
-        try{window.FeiyuNative.postMessage(JSON.stringify(detail))}catch(error){window.__featherBridgeError=String(error).slice(0,160);published=false;window.__featherPublished=false}
+        try{window.FeiyuNative.postMessage(JSON.stringify(detail))}catch(_){}
       };
       const accept=json=>{
         const d=own(json,'aweme_detail');if(!d||own(d,'aweme_id')!==target)return;
@@ -80,3 +80,4 @@
         }
       };
     })();
+    

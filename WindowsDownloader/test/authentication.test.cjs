@@ -45,7 +45,7 @@ test('Windows cookie decryption failure retries public extraction once and downl
 test('fallback reports the actual site requirement when anonymous extraction still needs a session', async () => {
   let calls = 0;
   const engine = new DownloadEngine({ tools, platform: 'win32', runner: async () => ++calls === 1 ? brokenBrowser : { exitCode: 1, stderr: 'ERROR: [Douyin] Fresh cookies (not necessarily logged in) are needed' } });
-  await assert.rejects(engine.preview('https://www.douyin.com/video/123', { authentication: { type: 'browser', browser: 'chrome' } }), error => error.code === 'processFailed' && /网站登录/.test(error.message));
+  await assert.rejects(engine.preview('https://www.douyin.com/video/123', { authentication: { type: 'browser', browser: 'chrome' } }), error => error.code === 'processFailed' && /应用内网站会话/.test(error.message));
   assert.equal(calls, 2);
 });
 
@@ -59,7 +59,7 @@ test('other platforms and ordinary site/network failures never trigger the Windo
   assert.equal(isBrowserCookieFailure('WARNING: failed to decrypt\nERROR: network connection failed'), false);
   assert.equal(isBrowserCookieFailure('ERROR: unavailable https://example.com/failed-to-decrypt'), false);
   assert.equal(isBrowserCookieFailure('ERROR: Could not copy Chrome cookie database'), true);
-  assert.match(readableFailure(brokenBrowser.stderr), /网站登录/);
+  assert.match(readableFailure(brokenBrowser.stderr), /应用内网站会话/);
 });
 
 test('cancellation after cookie failure prevents a second helper from starting', async () => {

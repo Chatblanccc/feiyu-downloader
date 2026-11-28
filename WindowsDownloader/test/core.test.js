@@ -18,7 +18,7 @@ test('share text preserves signed queries, trims wrappers, rejects URL credentia
 });
 test('error classification follows actual error and does not mislabel X visibility as deletion',()=>{
   assert.match(readableFailure('WARNING: cookies unavailable\nERROR: network connection failed'),/网络/);
-  assert.match(readableFailure('ERROR: [twitter] Video #1 is unavailable'),/X 账号重试/);
+  assert.match(readableFailure('ERROR: [twitter] Video #1 is unavailable'),/登录或内容可见性/);
   assert.match(readableFailure('ERROR: video has been deleted'),/删除/);
   assert.doesNotMatch(readableFailure('ERROR: https://example.com/?token=deleted&login=secret unavailable'),/secret|token|删除/);
 });

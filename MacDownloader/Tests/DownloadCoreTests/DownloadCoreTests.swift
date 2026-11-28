@@ -351,7 +351,7 @@ final class DownloadCoreTests: XCTestCase {
             XCTAssertEqual(DownloadError.processFailed(1, detail).localizedDescription, DownloadError.xMediaVisibilityMessage)
         }
         CoreResourceReport.record("x_actual_no_media_errors_are_visibility_neutral", elapsed: 0,
-                                  detail: ["indexedError": true, "noMediaError": true])
+                                  detail: ["indexedError": true, "noMediaError": true, "actualLoginMenuNamed": true])
     }
 
     func testGenericUnavailableDoesNotInventDeletionOrRegion() {
@@ -382,151 +382,6 @@ final class DownloadCoreTests: XCTestCase {
         XCTAssertTrue(message.contains("网络连接"))
         XCTAssertFalse(message.contains("TOP_SECRET"))
         XCTAssertFalse(message.contains("访问权限"))
-    }
-
-    func testSiteLoginScopesAndFailures() throws {
-        XCTAssertEqual(LoginSite.identify(URL(string: "https://b23.tv/fixture")), .bilibili)
-        XCTAssertEqual(LoginSite.identify(URL(string: "https://bilibili.com.example/a")), .host("bilibili.com.example"))
-        let exact = LoginSite.host("media.example")
-        let exactRows = try exact.scopedCookies(".media.example\tTRUE\t/\tTRUE\t0\tfixture\tgood\n.sub.media.example\tTRUE\t/\tTRUE\t0\tother\tbad")
-        XCTAssertEqual(exactRows, "# Netscape HTTP Cookie File\nmedia.example\tFALSE\t/\tTRUE\t0\tfixture\tgood\n")
-        for address in ["https://bilibili.com:8443/a", "https://u@bilibili.com/a",
-                        "http://x.com/a", "https://weixin.qq.com/sph/a", "https://ynvan.com/a"] {
-            XCTAssertNil(LoginSite.identify(URL(string: address)))
-        }
-        let allowed = "#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t0\tfixture\tgood"
-        let scoped = try LoginSite.bilibili.scopedCookies([allowed,
-            ".youtube.com\tTRUE\t/\tTRUE\t0\tother\tbad", ".bilibili.com\tTRUE\t/\tTRUE\t1\told\tbad",
-            ".com\tTRUE\t/\tTRUE\t0\ttld\tbad", "bad/.bilibili.com\tTRUE\t/\tTRUE\t0\tinvalid\tbad"].joined(separator: "\n"))
-        XCTAssertEqual(scoped, "# Netscape HTTP Cookie File\n" + allowed + "\n")
-        for reason in ["HTTP Error 403", "Deleted", "not available in your country", "429 Too Many Requests",
-                       "No video could be found in this tweet", "Sign in to confirm you're not a bot",
-                       "WARNING: please log in\nERROR: network failed at https://example.com/?hint=login"] {
-            XCTAssertFalse(DownloadError.processFailed(1, reason).requiresSiteLogin, reason)
-        }
-        for reason in ["Sign in to confirm your age", "This video is only available for registered users",
-                       "This video is for premium members only", "NSFW tweet requires authentication",
-                       "Log into an account that has access", "HTTP Error 401: Unauthorized", "You must be logged in",
-                       "需要登录才能观看", "请先登录"] {
-            XCTAssertTrue(DownloadError.processFailed(1, reason).requiresSiteLogin, reason)
-        }
-    }
-
-    func testAutomaticLoginRetriesOnlyTheGatedSite() async throws {
-        var attempted: [CookieSource] = []
-        let site = LoginSite.bilibili
-        let gate = DownloadError.processFailed(1, "Login required")
-        let (value, authenticated) = try await SiteLoginFlow.run(url: site.home,
-            saved: { _ in "old" }, request: { _, old in XCTAssertEqual(old, "old"); return "new" }) { source in
-            attempted.append(source)
-            guard source == .site(site, "new") else { throw gate }
-            return 123
-        }
-        XCTAssertEqual(attempted, [.site(site, "old"), .site(site, "new")])
-        XCTAssertEqual(value, 123)
-        XCTAssertTrue(authenticated)
-        for url in [site.home, URL(string: "https://ynvan.com/")!] {
-            let (_, used) = try await SiteLoginFlow.run(url: url, saved: { candidate in XCTAssertEqual(url, site.home); XCTAssertEqual(candidate, site); return nil },
-                request: { _, _ in XCTFail(); return "" }) { source in XCTAssertEqual(source, .none) }
-            XCTAssertFalse(used)
-        }
-        let (_, reused) = try await SiteLoginFlow.run(url: site.home, wasGated: true, saved: { _ in "stored" },
-            request: { _, _ in XCTFail(); return "" }) { source in XCTAssertEqual(source, .site(site, "stored")) }
-        XCTAssertTrue(reused)
-    }
-
-    func testKuaishouRetriesOnlyItsOfficialAPIWithMatchingCookies() async throws {
-        let url = URL(string: "https://www.kuaishou.com/short-video/fixture?authorId=test")!
-        let cookieRows = ["#HttpOnly_.kuaishou.com\tTRUE\t/live_api\tTRUE\t0\tsession\tfake",
-                          "www.kuaishou.com\tFALSE\t/\tTRUE\t0\twronghost\tfake",
-                          ".kuaishou.com\tTRUE\t/elsewhere\tTRUE\t0\twrongpath\tfake"].joined(separator: "\n")
-        let http = FixtureHTTP { request, headers in
-            XCTAssertEqual(request.host, "live.kuaishou.com")
-            if headers["Cookie"] == nil {
-                return HTTPFetchResult(data: Data(#"{"data":{"result":0,"message":"请先登录"}}"#.utf8), finalURL: request, statusCode: 200)
-            }
-            XCTAssertEqual(headers["Cookie"], "session=fake")
-            let response = #"{"data":{"result":1,"currentWork":{"id":"fixture","playUrl":"https://video.kwimgs.com/fixture.mp4"}}}"#
-            return HTTPFetchResult(data: Data(response.utf8), finalURL: request, statusCode: 200)
-        }
-        let engine = DownloadEngine(tools: tools, runner: RecordingRunner { _ in XCTFail(); return ProcessResult(exitCode: 1) }, http: http)
-        let (metadata, used) = try await SiteLoginFlow.run(url: url, saved: { _ in cookieRows },
-            request: { _, _ in XCTFail(); return "" }) { try await engine.resolve(shareText: url.absoluteString, authentication: $0) }
-        XCTAssertTrue(used)
-        XCTAssertNil(metadata.httpHeaders["Cookie"])
-        XCTAssertEqual(http.requests.count, 1)
-    }
-
-    func testAuthFallbackKeepsOnlyThisDouyinSession() throws {
-        let expiry = Int64(Date().timeIntervalSince1970) + 3600
-        let rows = "#HttpOnly_.douyin.com\tTRUE\t/path\tTRUE\t" + String(expiry) + "\tfirst\tfake\n" +
-            "www.douyin.com\tFALSE\t/\tFALSE\t0\tsecond\tfake\n" +
-            ".bilibili.com\tTRUE\t/\tTRUE\t0\twrong\tfake"
-        let cookies = try DouyinBrowserAdapter.websiteCookies(rows)
-        XCTAssertEqual(cookies.map(\.name), ["first", "second"])
-        XCTAssertEqual(cookies[0].domain, ".douyin.com")
-        XCTAssertEqual(cookies[0].path, "/path")
-        XCTAssertTrue(cookies[0].isSecure && cookies[0].isHTTPOnly)
-        XCTAssertEqual(cookies[1].domain, "www.douyin.com")
-        XCTAssertTrue(cookies[1].isSessionOnly)
-    }
-
-    func testXAccountRetryRequiresAnAmbiguousTwitterErrorAndPostURL() throws {
-        for detail in ["ERROR: [twitter] fixture: No video could be found in this tweet",
-                       "ERROR: [twitter+feiyu] fixture: No video could be found in this tweet",
-                       "ERROR: [twitter] fixture: Video #2 is unavailable"] {
-            let error = DownloadError.processFailed(1, detail)
-            XCTAssertTrue(error.hasAmbiguousXMedia)
-            XCTAssertFalse(error.requiresSiteLogin)
-            XCTAssertTrue(error.localizedDescription.contains("未获取到这条 X 帖子的媒体信息"))
-        }
-        for detail in ["[twitter] fixture: This tweet does not contain a video", "[twitter] fixture: Tweet has been deleted",
-                       "[twitter] fixture: HTTP Error 429: Too Many Requests", "[twitter] fixture: network connection failed",
-                       "[twitter] fixture: protected tweet", "[other] fixture: No video could be found in this tweet",
-                       "WARNING: [twitter] No video could be found in this tweet\nERROR: [twitter] HTTP Error 403"] {
-            XCTAssertFalse(DownloadError.processFailed(1, detail).hasAmbiguousXMedia, detail)
-        }
-        XCTAssertTrue(LoginSite.isXPost(URL(string: "https://twitter.com/example/status/123/video/2")))
-        XCTAssertFalse(LoginSite.isXPost(URL(string: "https://x.com.evil.example/example/status/123")))
-        XCTAssertFalse(LoginSite.isXPost(URL(string: "https://x.com/home")))
-        for line in ["x.com\tFALSE\t/\tTRUE\t0\tauth_token\tfixture",
-                     ".x.com\tTRUE\t/unrelated\tTRUE\t0\tauth_token\tfixture",
-                     ".twitter.com\tTRUE\t/\tTRUE\t0\tauth_token\tfixture",
-                     ".x.com\tTRUE\t/\tTRUE\t0\tauth_token\t",
-                     ".x.com\tTRUE\t/\tTRUE\t0\tguest_id\tfixture"] {
-            do { _ = try LoginSite.x.scopedCookies(line); XCTFail("Incomplete X session accepted") }
-            catch DownloadError.xLoginIncomplete {}
-        }
-        let row = "api.x.com\tFALSE\t/1.1/\tTRUE\t0\tauth_token\tfixture"
-        let acceptedRow = try LoginSite.x.scopedCookies(row)
-        XCTAssertTrue(acceptedRow.contains(row))
-    }
-
-    func testBundledPluginRunsOnlyForXPostsAndMapsBothTombstoneErrors() async throws {
-        let plugins = URL(fileURLWithPath: "/fixture/bundled-plugins")
-        let paths = ToolPaths(ytDLP: tools.ytDLP, ffmpeg: tools.ffmpeg, xPluginDirectory: plugins)
-        let post = "https://x.com/example/status/123"
-        for (source, marker, gated, account) in [
-            (post, "FEIYU_X_GUEST_UNAVAILABLE", true, false),
-            (post, "FEIYU_X_ACCOUNT_UNAVAILABLE", false, true),
-            ("https://example.org/status/123", "FEIYU_X_GUEST_UNAVAILABLE", false, false)
-        ] {
-            let runner = RecordingRunner { command in
-                if source == post {
-                    let start = try XCTUnwrap(command.arguments.firstIndex(of: "--no-plugin-dirs"))
-                    XCTAssertEqual(Array(command.arguments[start...start + 2]), ["--no-plugin-dirs", "--plugin-dirs", plugins.path])
-                } else { XCTAssertFalse(command.arguments.contains("--plugin-dirs")) }
-                let stderr = "ERROR: [twitter+feiyu] 123: " + marker
-                return ProcessResult(exitCode: 1, stderr: Data(stderr.utf8))
-            }
-            let engine = DownloadEngine(tools: paths, runner: runner)
-            do { _ = try await engine.resolve(shareText: source); XCTFail("Expected a visibility error") }
-            catch let typed as DownloadError {
-                XCTAssertEqual(typed.requiresSiteLogin, gated)
-                XCTAssertEqual(typed.localizedDescription.contains("当前账号"), account)
-                XCTAssertFalse(typed.hasAmbiguousXMedia)
-            }
-        }
     }
 
     func testXResolveKeepsIndexedURLAndRequiresExplicitBrowserAuthentication() async throws {
@@ -912,10 +767,9 @@ private final class FixtureHTTP: HTTPFetching, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [Request] = []
     var requests: [Request] { lock.lock(); defer { lock.unlock() }; return storage }
-    let body: @Sendable (URL, [String: String]) throws -> HTTPFetchResult
-    init(body: @escaping @Sendable (URL) throws -> HTTPFetchResult) { self.body = { url, _ in try body(url) } }
-    init(body: @escaping @Sendable (URL, [String: String]) throws -> HTTPFetchResult) { self.body = body }
-    func fetch(_ url: URL, headers: [String: String]) async throws -> HTTPFetchResult { record(url, headers); return try body(url, headers) }
+    let body: @Sendable (URL) throws -> HTTPFetchResult
+    init(body: @escaping @Sendable (URL) throws -> HTTPFetchResult) { self.body = body }
+    func fetch(_ url: URL, headers: [String: String]) async throws -> HTTPFetchResult { record(url, headers); return try body(url) }
     private func record(_ url: URL, _ headers: [String: String]) { lock.lock(); defer { lock.unlock() }; storage.append(Request(url: url, headers: headers)) }
 }
 
@@ -1057,12 +911,6 @@ private struct StandaloneCoreTests {
         tests.testGenericUnavailableDoesNotInventDeletionOrRegion()
         tests.testExplicitPlatformRestrictionsRemainSpecific()
         tests.testActualFailureWinsWarningsAndURLKeywords()
-        try tests.testSiteLoginScopesAndFailures()
-        try await tests.testAutomaticLoginRetriesOnlyTheGatedSite()
-        try await tests.testKuaishouRetriesOnlyItsOfficialAPIWithMatchingCookies()
-        try tests.testAuthFallbackKeepsOnlyThisDouyinSession()
-        try tests.testXAccountRetryRequiresAnAmbiguousTwitterErrorAndPostURL()
-        try await tests.testBundledPluginRunsOnlyForXPostsAndMapsBothTombstoneErrors()
         try await tests.testXResolveKeepsIndexedURLAndRequiresExplicitBrowserAuthentication()
         try await tests.testProcessRunnerPreservesLiteralArgumentsAndDrainsOutput()
         try await tests.testProcessRunnerDeliversFirstLineWhileRealChildIsStillRunning()
@@ -1083,8 +931,8 @@ private struct StandaloneCoreTests {
         try tests.testEmergencyGuardAllowsHealthyHeartbeatsAboveMemoryBudget()
         try await tests.testEmergencyGuardReallyExitsHungFixtureAndCleansOnlyOwnedGroups()
         try await tests.testEmergencyGuardRealHealthyMainDoesNotExit()
-        try CoreResourceReport.write(totalTests: 46, elapsed: Date().timeIntervalSince(start))
-        print("PASS: 46 DownloadCore regression tests including site-scoped automatic login.")
+        try CoreResourceReport.write(totalTests: 40, elapsed: Date().timeIntervalSince(start))
+        print("PASS: 40 DownloadCore regression tests including X visibility diagnostics and explicit authentication.")
     }
 
     private static func runEmergencyGuardFixture(directory: URL, healthy: Bool) async throws {

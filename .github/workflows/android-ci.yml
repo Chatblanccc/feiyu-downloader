@@ -1,10 +1,10 @@
 name: Android CI
 on:
   pull_request:
-    paths: ['AndroidDownloader/**', 'Shared/yt-dlp-plugins/**', '.github/workflows/android-ci.yml']
+    paths: ['AndroidDownloader/**', '.github/scripts/normalize_android_sdk.py', '.github/workflows/android-ci.yml']
   push:
     branches: [main]
-    paths: ['AndroidDownloader/**', 'Shared/yt-dlp-plugins/**', '.github/workflows/android-ci.yml']
+    paths: ['AndroidDownloader/**', '.github/scripts/normalize_android_sdk.py', '.github/workflows/android-ci.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,9 +29,7 @@ jobs:
       - name: Install SDK
         run: |
           sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
-          python3 AndroidDownloader/scripts/normalize_sdk.py "$ANDROID_HOME"
-      - name: Offline acceptance receipt tests
-        run: python3 -m unittest discover -s AndroidDownloader/scripts -p 'test_*.py' -v
+          python3 .github/scripts/normalize_android_sdk.py "$ANDROID_HOME"
       - name: Build source and run checks
         working-directory: AndroidDownloader
         run: ./gradlew testDebugUnitTest assembleDebug lintDebug --console=plain

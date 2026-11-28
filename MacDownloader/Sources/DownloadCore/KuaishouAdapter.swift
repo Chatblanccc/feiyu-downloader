@@ -92,9 +92,7 @@ private final class BoundedHTTPFetchOperation: NSObject, URLSessionDataDelegate,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         lock.lock()
         redirects += 1
-        // Never forward a manually supplied first-party Cookie header to a redirect.
-        let permitted = task.originalRequest?.value(forHTTPHeaderField: "Cookie") == nil
-            && terminalResult == nil && redirects <= 6 && request.url.map {
+        let permitted = terminalResult == nil && redirects <= 6 && request.url.map {
             ["http", "https"].contains($0.scheme?.lowercased() ?? "") && $0.user == nil && $0.password == nil
         } == true
         lock.unlock()
@@ -177,7 +175,7 @@ struct KuaishouAdapter: Sendable {
         return host == "v.kuaishou.com" || url.path.hasPrefix("/short-video/") || url.path.hasPrefix("/f/")
     }
 
-    func resolve(_ originalURL: URL, authentication: CookieSource = .none) async throws -> VideoMetadata {
+    func resolve(_ originalURL: URL) async throws -> VideoMetadata {
         var pageURL = originalURL
         if !pageURL.path.hasPrefix("/short-video/") {
             let response = try await http.fetch(pageURL, headers: Self.headers)
@@ -190,13 +188,7 @@ struct KuaishouAdapter: Sendable {
         var components = URLComponents(string: "https://live.kuaishou.com/live_api/profile/feedbyid")!
         components.queryItems = [URLQueryItem(name: "photoId", value: identity.photoID),
                                  URLQueryItem(name: "principalId", value: identity.authorID)]
-        let apiURL = components.url!
-        var headers = Self.headers
-        if case .site(.kuaishou, let cookies) = authentication, LoginSite.identify(originalURL) == .kuaishou {
-            headers["Cookie"] = try LoginSite.kuaishou.requestCookies(cookies, url: apiURL)
-        }
-        let response = try await http.fetch(apiURL, headers: headers)
-        if response.statusCode == 401 { throw DownloadError.processFailed(401, "Login required") }
+        let response = try await http.fetch(components.url!, headers: Self.headers)
         guard (200..<300).contains(response.statusCode) else {
             throw DownloadError.processFailed(Int32(response.statusCode), "HTTP " + String(response.statusCode))
         }
@@ -215,16 +207,8 @@ struct KuaishouAdapter: Sendable {
     }
 
     static func parse(_ data: Data, sourceURL: URL, webpageURL: URL) throws -> VideoMetadata {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw DownloadError.invalidMetadata }
-        let body = root["data"] as? [String: Any]
-        if (body?["result"] as? NSNumber)?.intValue != 1 {
-            let messages = [root["error_msg"], root["message"], body?["error_msg"], body?["message"]].compactMap { $0 as? String }
-            let gated = ["请先登录", "需要登录", "未登录", "登录后查看", "login required"]
-            if messages.contains(where: { message in gated.contains(where: message.lowercased().contains) }) {
-                throw DownloadError.processFailed(401, "Login required")
-            }
-        }
-        guard let payload = body,
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any],
               (payload["result"] as? NSNumber)?.intValue == 1,
               let work = payload["currentWork"] as? [String: Any],
               let id = work["id"] as? String,

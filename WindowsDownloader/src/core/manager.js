@@ -3,12 +3,11 @@ const {EventEmitter}=require('node:events');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
-const {loginSite}=require('./site');
 const {DownloadEngine,validateFinalFile}=require('./engine');
 const {DownloadError,publicError,parseShareLinks,quality,authentication}=require('./protocol');
 const ACTIVE=new Set(['resolving','downloading','processing']);
 const TERMINAL=new Set(['completed','failed','cancelled','interrupted']);
-const ALL_STATUSES=new Set(['queued','waitingLogin',...ACTIVE,...TERMINAL]);
+const ALL_STATUSES=new Set(['queued',...ACTIVE,...TERMINAL]);
 const clone=value=>JSON.parse(JSON.stringify(value));
 
 async function atomicJSON(filename,value){
@@ -27,13 +26,13 @@ function cleanMetadata(metadata){
 }
 
 class DownloadManager extends EventEmitter {
-  constructor({tools,dataDirectory,downloadDirectory,concurrency=1,runner,engine,limits,environment,sessionAuthentication,sessionMetadata,anonymousMetadata,siteAuthentication}={}){
+  constructor({tools,dataDirectory,downloadDirectory,concurrency=1,runner,engine,limits,environment,sessionAuthentication,sessionMetadata,anonymousMetadata}={}){
     super();
     if(typeof dataDirectory!=='string'||!path.isAbsolute(dataDirectory)||typeof downloadDirectory!=='string'||!path.isAbsolute(downloadDirectory))throw new DownloadError('invalidDirectory');
     this.dataDirectory=path.resolve(dataDirectory);this.historyFile=path.join(this.dataDirectory,'download-history.json');this.receiptDirectory=path.join(this.dataDirectory,'download-receipts');
     this.options={downloadDirectory:path.resolve(downloadDirectory),quality:'best',authentication:{type:'none'},concurrency:Math.min(2,Math.max(1,Math.trunc(concurrency)||1))};
     this.tasks=[];this.active=new Map();this.ready=false;this.closing=false;this.pendingWrite=Promise.resolve();this.previewController=null;this.previewPromise=null;this.pumpScheduled=false;this.changeTimer=null;
-    this.engine=engine||new DownloadEngine({tools,runner,limits,environment,sessionAuthentication,sessionMetadata,anonymousMetadata,siteAuthentication,onResourceWarning:message=>this.emit('warning',message)});
+    this.engine=engine||new DownloadEngine({tools,runner,limits,environment,sessionAuthentication,sessionMetadata,anonymousMetadata,onResourceWarning:message=>this.emit('warning',message)});
   }
   async init(){
     if(this.ready)return this;
@@ -49,7 +48,7 @@ class DownloadManager extends EventEmitter {
         const task={...item,progress:null,metadata:cleanMetadata(item.metadata)};
         const receipt=await this._recoverReceipt(task);
         if(receipt){task.status='completed';task.error=null;task.filePath=receipt.filePath;task.fileSize=receipt.fileSize;task.completedAt=receipt.completedAt;}
-        else if(task.status==='queued'||task.status==='waitingLogin'||ACTIVE.has(task.status)){task.status='interrupted';task.error=publicError(new DownloadError('interrupted'));task.updatedAt=new Date().toISOString();}
+        else if(task.status==='queued'||ACTIVE.has(task.status)){task.status='interrupted';task.error=publicError(new DownloadError('interrupted'));task.updatedAt=new Date().toISOString();}
         else if(task.status==='completed'){
           try{await validateFinalFile(task.filePath,task.directory,task.fileSize);}catch{task.status='failed';task.error=publicError(new DownloadError('missingFinalFile'));task.updatedAt=new Date().toISOString();}
         }
@@ -65,7 +64,6 @@ class DownloadManager extends EventEmitter {
   snapshot(){return clone({tasks:this.tasks,options:this.options,activeCount:this.active.size+(this.previewController?1:0),previewing:!!this.previewController});}
   async setOptions(value){this._assertReady();this.options=this._options({...this.options,...value});await this._persist();this._emit();this._schedulePump();return this.snapshot();}
   _assertReady(){if(!this.ready||this.closing)throw new DownloadError('cancelled');}
-  cancelPreview(){this.previewController?.abort();}
   async preview(shareText,{authentication:auth=this.options.authentication,signal}={}){
     this._assertReady();
     if(this.active.size>=2)throw new DownloadError('busy','已有两个任务正在处理，请稍后再解析链接。');
@@ -99,26 +97,12 @@ class DownloadManager extends EventEmitter {
     if(task.status==='completed')throw new DownloadError('alreadyCompleted','视频已经下载完成，可在保存目录中打开。');
     const auth=authentication(value.authentication||this.options.authentication),q=quality(value.quality||task.quality),directory=value.directory||task.directory;
     if(!path.isAbsolute(directory))throw new DownloadError('invalidDirectory');
-    Object.assign(task,{loginResumed:false,authentication:auth,quality:q,directory:path.resolve(directory),status:'queued',progress:null,error:null,updatedAt:new Date().toISOString(),filePath:null,fileSize:null});
+    Object.assign(task,{authentication:auth,quality:q,directory:path.resolve(directory),status:'queued',progress:null,error:null,updatedAt:new Date().toISOString(),filePath:null,fileSize:null});
     await this._persist();this._emit();this._schedulePump();return id;
-  }
-  async requestXLogin(id) {
-    this._assertReady();
-    const task=this.tasks.find(row=>row.id===id);
-    if(task?.status!=='failed' || task.error?.code!=='xAccountRetry' || loginSite(task.sourceURL)!=='x.com') return false;
-    task.status='waitingLogin'; task.updatedAt=new Date().toISOString();
-    await this._persist(); this._emit(); return true;
-  }
-  async resumeLogin(id){
-    this._assertReady();
-    const task=this._task(id);
-    if(task.status!=='waitingLogin') return;
-    Object.assign(task,{loginResumed:true,status:'queued',error:null,progress:null,updatedAt:new Date().toISOString()});
-    await this._persist();this._emit();this._schedulePump();
   }
   async cancel(id){
     this._assertReady();const task=this._task(id);
-    if(task.status==='queued'||task.status==='waitingLogin'){task.status='cancelled';task.error=publicError(new DownloadError('cancelled'));task.updatedAt=new Date().toISOString();await this._persist();this._emit();}
+    if(task.status==='queued'){task.status='cancelled';task.error=publicError(new DownloadError('cancelled'));task.updatedAt=new Date().toISOString();await this._persist();this._emit();}
     else if(ACTIVE.has(task.status))this.active.get(id)?.controller.abort();
     return this.snapshot();
   }
@@ -146,7 +130,7 @@ class DownloadManager extends EventEmitter {
   _pump(){
     if(this.closing||!this.ready)return;
     while(this.active.size<this.options.concurrency&&this.active.size+(this.previewController?1:0)<2){
-      const task=[...this.tasks].reverse().find(t=>t.status==='queued'&&!this.active.has(t.id));if(!task)break;
+      const task=[...this.tasks].reverse().find(t=>t.status==='queued');if(!task)break;
       const controller=new AbortController();const slot={controller,promise:null};this.active.set(task.id,slot);
       task.status='resolving';task.updatedAt=new Date().toISOString();this._emit();
       slot.promise=this._run(task,controller).finally(()=>{this.active.delete(task.id);this._emit();this._schedulePump();});
@@ -171,13 +155,6 @@ class DownloadManager extends EventEmitter {
     }catch(error){
       const receipt=await this._recoverReceipt(task);
       if(receipt){Object.assign(task,{status:'completed',error:null,filePath:receipt.filePath,fileSize:receipt.fileSize,completedAt:receipt.completedAt,progress:{fraction:1,status:'finished'}});}
-      else if(error?.code==='loginRequired' && !controller.signal.aborted){
-        task.status=task.loginResumed?'failed':'waitingLogin';
-        task.error=publicError(task.loginResumed?new DownloadError('loginRejected'):error);task.progress=null;
-      }
-      else if(error?.code==='xAccountRetry' && task.loginResumed){
-        task.status='failed';task.error=publicError(new DownloadError('xMediaStillMissing'));task.progress=null;
-      }
       else{task.status=error?.code==='cancelled'?'cancelled':'failed';task.error=publicError(error);task.progress=null;}
       task.updatedAt=new Date().toISOString();await this._persist().catch(()=>this.emit('warning','任务记录未能写入磁盘，已停止本次任务。请检查磁盘空间。'));
     }
