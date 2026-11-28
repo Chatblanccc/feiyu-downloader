@@ -6,32 +6,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <link>https://github.com/Chatblanccc/feiyu-downloader/releases</link>
     <description>用户主动检查的 macOS 测试版本更新</description>
     <item>
-      <title>飞羽下载 0.5.4</title>
-      <pubDate>Wed, 21 Oct 2026 04:22:16 +0000</pubDate>
-      <sparkle:version>16</sparkle:version>
-      <sparkle:shortVersionString>0.5.4</sparkle:shortVersionString>
+      <title>飞羽下载 0.5.7</title>
+      <pubDate>Sat, 28 Nov 2026 10:44:50 +0000</pubDate>
+      <sparkle:version>19</sparkle:version>
+      <sparkle:shortVersionString>0.5.7</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description># 飞羽下载 macOS 0.5.4（build 16）
+      <description># 飞羽下载 macOS 0.5.7
 
-本次为 Apple Silicon macOS 测试版。基础安装包约 **89 MB**，AI 运行环境和模型改为首次使用时按需下载，不再随安装包一起分发。Windows 继续使用 0.4.1，Android 继续使用 0.1.0-alpha02；它们的版本与更新入口保持原样。
+- 移除 AI 视频修复，包括侧栏、下载任务上的修复按钮、常规增强、SeedVR2 和按需下载组件。升级会保留已有视频、字幕、任务记录和此前下载的模型。
+- 保留视频下载、翻译与字幕导出。相较上一个 GitHub Mac 版本，新增微信公众号原生视频和视频号分享链接下载。视频号页面只返回封面时，应用会将公开短链接交给求原图（ynvan.com）解析，再从腾讯媒体地址下载。
 
-- **本地 AI 组件按需准备**：常规增强首次下载约 492 MB；SeedVR2 3B 的运行环境与模型合计约 7.56 GB。程序显示下载、校验与安装进度，支持取消、重试和重新准备组件，无需自行安装 Python。准备完成后，视频修复可离线运行，视频推理在本机完成，不上传视频。模型仍占用本机磁盘；后续更新程序可复用相同组件。
-- **新增 SeedVR2 3B 深度清晰（实验）**：面向模糊、低清和压缩画面，默认提供 720P，也可选择保留原尺寸或 1080P。常规增强仍可独立使用；旧修复任务继续按原引擎读取。
-- **处理与恢复**：修复输出独立 MP4，保留声音和原文件；支持进度、取消、查看报告及重开恢复。独立资源监测进程持续检查内存状态，资源不足时停止任务并提示。
-- **包含 0.5.3 的任务记录移除功能**：翻译与字幕、AI 视频修复的最新任务和最近任务均可移除记录。移除仅影响记录，保留原视频、字幕、导出视频和处理报告；正在处理的任务需先停止。
+Apple Silicon Mac 可下载 `FeiyuDownload-0.5.7-macOS-arm64.dmg`，打开后将「飞羽下载」拖入「应用程序」。视频下载需要 macOS 13 或更高版本，翻译与字幕需要 macOS 26 或更高版本。
 
-常规增强需要 Apple Silicon Mac 和 macOS 13 或更新版本。SeedVR2 需要 **macOS 14 或更新版本及至少 32 GB 统一内存**；视频翻译与字幕仍需要 macOS 26 或更新版本。
-
-SeedVR2 的清晰纹理由模型推测生成，人脸、文字和小图案可能改变，运动画面仍可能闪烁。真实 3 秒素材在本轮 Apple M5、32 GB 内存机器上约需 20 分钟；这不是其他素材或长片的速度保证。720P、1080P 是输出规格，不能证明恢复了丢失的真实细节。请先用短片对照原片检查效果。
-
-本轮在 Apple M5、macOS 26.6.2 上完成实际应用导出、声音和帧数检查、禁网修复、取消清理、界面操作、播放、重开恢复及安装后复查；升级保留视频、任务记录与设置。最低系统版本来自依赖的支持边界，本轮未在 macOS 13/14 或其他 Mac 上进行实机验收。安装包仍为本地 ad-hoc 签名，尚未经过 Apple Developer ID 签名与公证。
-
-提供 `FeiyuDownload-0.5.4-macOS-arm64.dmg`、Sparkle 签名更新归档、对应源码、FFmpeg 对应源码和 SHA-256 清单。用户视频、历史记录、Cookie、私钥和本机测试日志不作为发布资产上传。更新仅替换程序，保留原应用标识和数据位置；已安装的 AI 组件独立保存。
+本版为 build 19。DMG 内的应用使用本地 ad-hoc 签名，尚未获得 Apple Developer ID 签名与公证。已有用户也可在飞羽下载中点击「检查更新…」，通过 Sparkle 获取签名更新。
 </description>
-      <enclosure url="https://github.com/Chatblanccc/feiyu-downloader/releases/download/v0.5.4/FeiyuDownload-0.5.4-macOS-arm64.zip" length="84509430" type="application/octet-stream" sparkle:edSignature="bWzhZUWAHkV0WQIz52/MaHuV4FWVqTjSZkotY53lzUMezHtvA8xsq1LiiZy8rdZzx8OEVbzuX8JfKQmV5QkFAw==" sparkle:os="macos"></enclosure>
+      <enclosure url="https://github.com/Chatblanccc/feiyu-downloader/releases/download/v0.5.7/FeiyuDownload-0.5.7-macOS-arm64.zip" length="84169779" type="application/octet-stream" sparkle:edSignature="X90iCx+11pZasEnHH3V71EijFq1v7uawMPRjjplDMHIH2iBmZtRa4RaFwkdHubLo5oE0h2DG7NQR9W5/7MXFAQ==" sparkle:os="macos"></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: kSE0nIuPehJIyiEOE99V4ton5j0nnDzFyFltXaR3/QwhVIhsl/vmiQB/VEV4R2X+j0ji6MCEwCFM9YPeBLVmCA==
-length: 4023
+edSignature: 4ejkb43lLr32w+B5hdXC1jmmTiyDMJuXMyEjC/88+hf3gmpNwf/QxA+QCH/Chqxu05mijn2gZAuGabcV0cm4Aw==
+length: 2227
 -->
