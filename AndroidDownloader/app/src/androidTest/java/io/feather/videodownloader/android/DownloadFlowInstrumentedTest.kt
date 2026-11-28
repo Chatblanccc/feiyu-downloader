@@ -89,8 +89,8 @@ class DownloadFlowInstrumentedTest {
         val app=context.applicationContext as FeiyuApp
         val engine=app.engine;val id="site-${UUID.randomUUID()}"
         try {
-            val info=engine.probe(id,source!!,"none")
-            val file=engine.download(id,source,Quality.valueOf(args.getString("quality") ?: "P720"),"none",info){ }
+            val info=engine.probe(id,source!!)
+            val file=engine.download(id,Quality.valueOf(args.getString("quality") ?: "P720"),null,info){ }
             val probe=engine.runtime.run("probe-$id",listOf("-v","quiet","-show_entries","format=duration:stream=codec_type,codec_name,width,height","-of","json",file.path),context.cacheDir,true,"libffprobe.so")
             val json=JSONObject(probe)
             assertTrue(json.getJSONObject("format").getDouble("duration")>0)

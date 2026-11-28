@@ -3,12 +3,15 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const os=require('node:os');
 const {runProcess}=require('./process');
+const {loginSite}=require('./site');
+const {wechatSite}=require('../wechat.cjs');
 const {supportsDouyinURL}=require('../douyin.cjs');
-const {PROGRESS_PREFIX,FINAL_PREFIX,QUALITY_FORMATS,DownloadError,parseShareLinks,quality,prepareAuthentication,decodeMetadata,parseProgress,readableFailure,isBrowserCookieFailure}=require('./protocol');
+const {PROGRESS_PREFIX,FINAL_PREFIX,QUALITY_FORMATS,DownloadError,parseShareLinks,quality,prepareAuthentication,decodeMetadata,parseProgress,readableFailure,requiresSiteLogin,isBrowserCookieFailure}=require('./protocol');
 
 class DownloadEngine {
-  constructor({tools,runner=runProcess,limits={},environment={},onResourceWarning,sessionAuthentication,sessionMetadata,anonymousMetadata,platform=process.platform}={}) {
-    this.tools=tools||{};this.runner=runner;this.limits=limits;this.environment=environment;this.onResourceWarning=onResourceWarning;this.sessionAuthentication=sessionAuthentication;this.sessionMetadata=sessionMetadata;this.anonymousMetadata=anonymousMetadata;this.platform=platform;
+  constructor({tools,runner=runProcess,limits={},environment={},onResourceWarning,sessionAuthentication,sessionMetadata,anonymousMetadata,siteAuthentication,platform=process.platform}={}) {
+    this.siteUses=new Map();
+    this.tools=tools||{};this.runner=runner;this.limits=limits;this.environment=environment;this.onResourceWarning=onResourceWarning;this.sessionAuthentication=sessionAuthentication;this.sessionMetadata=sessionMetadata;this.anonymousMetadata=anonymousMetadata;this.platform=platform;this.siteAuthentication=siteAuthentication;
   }
   async validateTools(){
     for(const name of ['ytDlp','ffmpeg',...(this.tools.deno?['deno']:[])]){
@@ -28,11 +31,11 @@ class DownloadEngine {
   async authenticated(sourceURL,authentication,signal,operation){
     const auth=await prepareAuthentication(authentication,{sourceURL,sessionAuthentication:this.sessionAuthentication});
     let result;
-    try{result=await operation(auth.args);}finally{await auth.cleanup();}
+    try{if(signal?.aborted)throw new DownloadError('cancelled');result=await operation(auth.args);}finally{await auth.cleanup();}
     let anonymousFallback=false;
     if(this.platform==='win32'&&authentication.type==='browser'&&result.exitCode!==0&&isBrowserCookieFailure(result.stderr)){
       if(signal?.aborted)throw new DownloadError('cancelled');
-      this.onResourceWarning?.('Windows 无法读取所选浏览器的登录状态，正在尝试直接解析公开链接。需要登录的视频可改用「应用内网站会话」。');
+      this.onResourceWarning?.('Windows 无法读取所选浏览器的登录状态，正在尝试直接解析公开链接。可在「下载设置 → 网站登录」中重新授权。');
       // Cookie loading failed before extraction. Retry once without reading any other credentials.
       const anonymous=await prepareAuthentication({type:'none'});
       try{result=await operation(anonymous.args);}finally{await anonymous.cleanup();}
@@ -40,18 +43,60 @@ class DownloadEngine {
     }
     if(result.exitCode!==0){
       const error=new DownloadError('processFailed',readableFailure(result.stderr));
+      error.requiresLogin=requiresSiteLogin(result.stderr);
       error.anonymousAttempted=authentication.type==='none'||anonymousFallback;
       throw error;
     }
     return {result,anonymousFallback};
   }
+  invalidateSite(site) {
+    for (const use of this.siteUses.get(site) || []) use.abort();
+  }
+  async automatic(sourceURL, signal, operation, useSavedFirst = false) {
+    if (!useSavedFirst) {
+      try { return await operation({type:'none'},signal); }
+      catch (error) {
+        if (!error.requiresLogin || !loginSite(sourceURL) || wechatSite(sourceURL)==='微信视频号') throw error;
+      }
+    }
+    if (signal?.aborted) throw new DownloadError('cancelled');
+    const source=await this.siteAuthentication?.(sourceURL);
+    if (signal?.aborted) throw new DownloadError('cancelled');
+    if (!source) throw new DownloadError('loginRequired');
+    const site=loginSite(sourceURL), use=new AbortController();
+    if (!this.siteUses.has(site)) this.siteUses.set(site,new Set());
+    const uses=this.siteUses.get(site);
+    uses.add(use);
+    const activeSignal=signal?AbortSignal.any([signal,use.signal]):use.signal;
+    try {
+      return await operation(source,activeSignal);
+    } catch (error) {
+      if (activeSignal.aborted) throw new DownloadError('cancelled');
+      if (!error.requiresLogin && !['missingSiteSession','invalidCookieFile'].includes(error.code)) throw error;
+      throw new DownloadError('loginRequired');
+    } finally {
+      uses.delete(use);
+      if (!uses.size) this.siteUses.delete(site);
+    }
+  }
   async preview(shareText,{authentication={type:'none'},signal}={}) {
     const url=parseShareLinks(shareText)[0];if(!url)throw new DownloadError('noURL');
     if(signal?.aborted)throw new DownloadError('cancelled');
+    if(authentication.type==='auto') {
+      return this.automatic(url, signal, async (source,activeSignal) => {
+        const info = await this.preview(url, {authentication:source, signal:activeSignal});
+        return {...info, siteSource:source.type==='none'||info.anonymousFallback?null:source};
+      });
+    }
     await this.validateTools();
+    if(wechatSite(url) && authentication.type!=='session' && this.anonymousMetadata){
+      const info=await this.anonymousMetadata(url,{signal});
+      if(!info)throw new DownloadError('invalidMetadata');
+      return {...decodeMetadata(JSON.stringify(info),url),extractor:wechatSite(url) || info.extractor_key || info.extractor,downloadInfo:info};
+    }
     if(authentication.type==='session'&&this.sessionMetadata){
-      const info=await this.sessionMetadata(url,{signal});
-      if(info)return {...decodeMetadata(JSON.stringify(info),url),downloadInfo:info};
+      const info=await this.sessionMetadata(url,{signal,profile:authentication.profile});
+      if(info)return {...decodeMetadata(JSON.stringify(info),url),extractor:wechatSite(url) || info.extractor_key || info.extractor,downloadInfo:info};
     }
     try{
       const {result,anonymousFallback}=await this.authenticated(url,authentication,signal,args=>this.runner(this.command([...this.commonArguments(),...args,'--dump-single-json','--skip-download','--',url],signal,{captureStdout:true,limits:{totalTimeoutMs:90000,maximumOutputBytes:16*1024*1024,maximumLineBytes:16*1024*1024,...this.limits.metadata}})));
@@ -60,7 +105,12 @@ class DownloadEngine {
       if(signal?.aborted)throw new DownloadError('cancelled');
       // Like the Mac public-page resolver: no existing login state is involved.
       if(this.platform!=='win32'||error.code!=='processFailed'||!error.anonymousAttempted||!this.anonymousMetadata||!supportsDouyinURL(url))throw error;
-      const info=await this.anonymousMetadata(url,{signal});
+      let info;
+      try { info=await this.anonymousMetadata(url,{signal}); }
+      catch(fallbackError) {
+        if(error.requiresLogin && fallbackError.code==='anonymousExtractionUnavailable') throw error;
+        throw fallbackError;
+      }
       if(signal?.aborted)throw new DownloadError('cancelled');
       if(!info)throw error;
       return {...decodeMetadata(JSON.stringify(info),url),downloadInfo:info,anonymousFallback:true};
@@ -71,6 +121,18 @@ class DownloadEngine {
     if(!metadata||typeof metadata.title!=='string'||!parseShareLinks(metadata.sourceURL).length)throw new DownloadError('invalidMetadata');
     if(metadata.isLive)throw new DownloadError('liveVideo');
     if(signal?.aborted)throw new DownloadError('cancelled');
+    if(authentication.type==='auto') {
+      return this.automatic(metadata.sourceURL, signal, async (source,activeSignal) => {
+        let input=metadata;
+        const previous=metadata.siteSource;
+        if (source.type!=='none' && (source.type!==previous?.type || source.profile!==previous.profile || source.path!==previous.path)) {
+          // URLs and formats from the public page or a different account can be stale.
+          input=await this.preview(metadata.sourceURL,{authentication:source,signal:activeSignal});
+          if(input.id!==metadata.id) throw new DownloadError('invalidMetadata');
+        }
+        return this.download(input,{quality:q,directory,authentication:source,signal:activeSignal,onProgress});
+      }, Boolean(metadata.siteSource));
+    }
     await this.validateTools();
     let destination;
     try{

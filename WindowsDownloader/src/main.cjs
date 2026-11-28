@@ -1,12 +1,14 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, session } = require('electron');
+const { wechatSite } = require('./wechat.cjs');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { FeatherController, message } = require('./controller.cjs');
 const { runProcess } = require('./core');
-const { createSiteSession } = require('./site-session.cjs');
+const { loginSite } = require('./core/site');
+const { createSiteSession, siteURL } = require('./site-session.cjs');
 const { UpdateService, applicationBusy } = require('./update-service.cjs');
 if (process.env.FEATHER_TEST_DATA) app.setPath('userData', path.resolve(process.env.FEATHER_TEST_DATA));
 app.setName('飞羽下载 Windows');
@@ -97,8 +99,8 @@ app.whenReady().then(async () => {
   if (!lock) return;
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
-  siteSession = createSiteSession({ BrowserWindow, session, parent: () => window, onBusyChange: sendState });
-  controller = new FeatherController({ dataDirectory: app.getPath('userData'), downloadDirectory: path.join(app.getPath('downloads'),'飞羽下载'), tools: tools(), version: app.getVersion(), sessionAuthentication: sourceURL => siteSession.prepare(sourceURL), sessionMetadata: (sourceURL, options) => siteSession.metadata(sourceURL, options), anonymousMetadata: (sourceURL, options) => siteSession.anonymousMetadata(sourceURL, options) });
+  siteSession = createSiteSession({ BrowserWindow, WebContentsView, ipcMain, session, wechatScriptPath: app.isPackaged ? path.join(process.resourcesPath, 'wechat-media.js') : path.join(root, '../Shared/wechat-media.js'), parent: () => window, onBusyChange: sendState });
+  controller = new FeatherController({ dataDirectory: app.getPath('userData'), downloadDirectory: path.join(app.getPath('downloads'),'飞羽下载'), tools: tools(), version: app.getVersion(), sessionAuthentication: (url,profile) => siteSession.prepare(url,profile), clearSession:(url,profile) => siteSession.clear(url,profile), sessionMetadata: (sourceURL, options) => siteSession.metadata(sourceURL, options), anonymousMetadata: (sourceURL, options) => siteSession.anonymousMetadata(sourceURL, options) });
   await controller.init();
   const t = tools(); const required = [t.ytDlp,t.ffmpeg,t.ffprobe,t.deno]; controller.toolsReady = (await Promise.all(required.map(p => fs.stat(p).then(s => s.isFile()).catch(() => false)))).every(Boolean);
   const updateSupported = process.platform === 'win32' && app.isPackaged;
@@ -109,12 +111,31 @@ app.whenReady().then(async () => {
   call('getState', snapshot);
   call('checkUpdate', () => updates.check()); call('downloadUpdate', () => updates.download());
   call('cancelUpdate', () => updates.cancel()); call('installUpdate', () => updates.install());
-  call('openWebsite', async text => { if (controller.settings.browser !== 'session') throw new Error('请先选择「应用内网站会话」。'); return siteSession.open(text); });
+  call('openWeChatShare', async value => {
+    if (!wechatSite(value)) throw new Error('微信分享链接无效。');
+    const url = new URL(value); url.protocol = 'https:'; await shell.openExternal(url.href);
+  });
+  call('resolveSiteLogin', (id,open) => controller.handleLogin(id,open===true?siteSession.open:null));
+  call('configureSite', async (text,mode) => {
+    const url=siteURL(text).href;
+    if (!loginSite(url)) throw new Error('请输入网站的 HTTPS 链接。');
+    if (mode==='remove') return controller.setSiteSource(url,null);
+    if (mode==='session') {
+      const source=await siteSession.open(url);
+      if(source) await controller.finishLogin(url,source);
+      return !!source;
+    }
+    if(mode==='file') {
+      const file=await pick(['openFile'],[{name:'Cookie 文本',extensions:['txt','cookies']}]);
+      if(!file) return false;
+      await controller.finishLogin(url,{type:'file',path:file}); return true;
+    }
+    throw new Error('请选择有效来源。');
+  });
   call('preview', options => controller.preview(options)); call('addDownloads', options => controller.addDownloads(options));
   call('retryDownload', id => controller.retryDownload(id)); call('cancelDownload', id => controller.downloads.cancel(id)); call('removeDownload', id => controller.downloads.remove(id));
   call('saveSettings', value => controller.saveSettings(value));
   call('chooseDownloadDirectory', async () => { const p = await pick(['openDirectory','createDirectory']); if (p) await controller.saveSettings({ destination:p }); return p; });
-  call('chooseCookiesFile', async () => { const p = await pick(['openFile'],[{name:'Cookie 文本',extensions:['txt','cookies']}]); if (p) await controller.saveSettings({cookiesFile:p,browser:'file'}); return p; });
   call('chooseVideo', () => pick(['openFile'],[{name:'视频文件',extensions:['mp4','mkv','mov','webm','avi','m4v','wmv','flv']} ]));
   call('revealFile', p => { shell.showItemInFolder(fileAllowed(p)); return true; });
   call('openFile', async p => { const error = await shell.openPath(fileAllowed(p)); if (error) throw new Error('系统无法打开这个文件，请在保存目录中手动打开。'); return true; });

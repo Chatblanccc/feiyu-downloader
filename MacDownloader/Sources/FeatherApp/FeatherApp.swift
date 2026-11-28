@@ -475,9 +475,10 @@ private actor UILifecycleEngine: DownloadServing {
             checks["pendingWorkerDoesNotRetainModel"] = releasedWorker == nil
             await model.shutdown()
             try await Task.sleep(nanoseconds: 100_000_000)
+            checks.merge(try await SiteLoginChecks.run(directory: directory)) { _, latest in latest }
             return ["success": checks.values.allSatisfy { $0 }, "checks": checks,
                     "maximumConcurrentResolvers": await engine.maximumResolvers,
-                    "scope": "offline injected engine; temporary history; no cookies or real downloads"]
+                    "scope": "offline injected engines, synthetic in-memory site sessions and temporary downloads"]
         } catch { return ["success": false, "checks": checks, "error": error.localizedDescription] }
     }
 }

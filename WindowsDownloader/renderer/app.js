@@ -10,7 +10,7 @@ const LANGUAGES = [
   ['vi', '越南语'], ['id', '印度尼西亚语'], ['nl', '荷兰语'], ['tr', '土耳其语'], ['uk', '乌克兰语']
 ];
 const STATUS = {
-  queued: '等待下载', pending: '等待处理', resolving: '正在获取信息', fetching: '正在获取信息',
+  waitinglogin: '等待登录', queued: '等待下载', pending: '等待处理', resolving: '正在获取信息', fetching: '正在获取信息',
   downloading: '正在下载', processing: '正在处理', merging: '正在合并', postprocessing: '正在整理文件',
   completed: '已完成', failed: '未完成', interrupted: '已中断', cancelled: '已取消', canceled: '已取消',
   cancelling: '正在取消', preparing: '正在准备', transcribing: '正在识别人声',
@@ -24,7 +24,7 @@ const ui = {
   source: 'en', target: 'zh', textMode: 'bilingual', videoMode: 'burned', input: '',
   style: { ...DEFAULT_STYLE }, previewBusy: false, previewHidden: false, adding: false, preparing: false,
   starting: false, initialized: false, lastStyle: null, languageSignature: '',
-  styleTimer: null, unsub: null, unsubUpdate: null, updateBusy: false, downloadRows: new Map(), subtitleRows: new Map(), lastNotice: null
+  loginRequest:null, loginBusy:false, dismissedSites:new Set(), styleTimer: null, unsub: null, unsubUpdate: null, updateBusy: false, downloadRows: new Map(), subtitleRows: new Map(), lastNotice: null
 };
 
 function node(tag, className, text) {
@@ -120,13 +120,12 @@ function modelsBusy() {
 function toolsReady() { return ui.state.toolsReady !== false; }
 function requestOptions() {
   return {
-    text: $('share-text').value.trim(), quality: $('quality-select').value,
-    browser: $('browser-select').value, cookiesFile: ui.state.settings?.cookiesFile || ''
+    text: $('share-text').value.trim(), quality: $('quality-select').value
   };
 }
 function applySettings(settings) {
   if (!ui.initialized || settings.quality !== undefined) $('quality-select').value = settings.quality || 'best';
-  if (!ui.initialized || settings.browser !== undefined) $('browser-select').value = settings.browser || 'none';
+  if (!ui.initialized && settings.browser==='file') $('browser-select').value='file';
   const remoteStyle = JSON.stringify(validStyle(settings.style));
   const editingStyle = ['font-scale', 'custom-color'].includes(document.activeElement?.id);
   if (!ui.initialized || (remoteStyle !== ui.lastStyle && !ui.styleTimer && !editingStyle)) {
@@ -146,16 +145,47 @@ function applySettings(settings) {
   renderLogin();
 }
 function renderLogin() {
-  const browser = $('browser-select').value;
-  $('choose-cookies').hidden = browser !== 'file';
-  $('open-website').hidden = browser !== 'session';
-  $('cookies-path').hidden = browser !== 'file' || !ui.state.settings?.cookiesFile;
-  setText('cookies-path', ui.state.settings?.cookiesFile || '');
-  setText('login-explanation', browser === 'none'
-    ? '直接粘贴链接即可下载，公开抖音视频会自动解析，无须切换登录状态。仅在网站要求登录或验证时，再选择登录方式。'
-    : browser === 'session' ? '粘贴链接后点击「打开视频网站」。在新窗口中完成网站验证或登录，确认视频可播放后关闭窗口，再返回解析或下载。会话仅保存在本机。'
-      : browser === 'file' ? '请选用你自行导出的 Cookie 文件，登录信息仅用于本机对应网站的请求。'
-        : `仅在你添加或重试任务时，读取所选 ${browser === 'chrome' ? 'Chrome' : browser === 'edge' ? 'Edge' : 'Firefox'} 的登录状态。Chrome/Edge 在 Windows 上可能无法解密，可改用「应用内网站会话」。`);
+  const mode = $('browser-select').value;
+  setText('login-explanation', mode==='file' ? '请选择自行导出的 Netscape Cookie 文件。飞羽只使用此网站的有效条目。'
+    : '在网站内完成登录后，允许飞羽在此网站使用这个账号。');
+  const sources = ui.state.settings?.siteSources || {}, list=$('site-sources');
+  const signature=JSON.stringify(sources);
+  if(list.dataset.signature!==signature) {
+    list.dataset.signature=signature;
+    list.replaceChildren();
+    for(const [site,source] of Object.entries(sources)) {
+      const row=node('div','directory-field');
+      const label=source.type==='session'?'飞羽内登录':'Cookie 文件';
+      row.append(node('span','path-line',site+' · '+label),actionButton('更换',()=>{
+        $('site-url').value='https://'+site; $('browser-select').value='session'; renderLogin();
+      }),actionButton('移除',()=>action('configureSite','https://'+site,'remove')));
+      list.append(row);
+    }
+  }
+  showLogin();
+}
+function showLogin(id) {
+  if(ui.loginBusy) return;
+  const requests=ui.state.loginRequests || [], dialog=$('login-dialog');
+  if(ui.loginRequest && requests.some(row=>row.id===ui.loginRequest.id) && dialog.open && !id) return;
+  const next=id?requests.find(row=>row.id===id):requests.find(row=>!ui.dismissedSites.has(row.site));
+  ui.loginRequest=next || null;
+  if(!next) { if(dialog.open) dialog.close(); return; }
+  const count=requests.filter(row=>row.site===next.site).length;
+  setText('login-title',next.site+' 需要登录'+(count>1?'（'+count+' 项操作）':''));
+  if(!dialog.open) dialog.showModal();
+}
+async function respondLogin(open) {
+  if(!ui.loginRequest || ui.loginBusy) return;
+  const request=ui.loginRequest;
+  ui.loginBusy=true; ui.dismissedSites.add(request.site); $('login-dialog').close();
+  try {
+    await call('resolveSiteLogin',request.id,open);
+  } catch(error) { notice(errorMessage(error),true); }
+  finally {
+    ui.loginBusy=false; ui.loginRequest=null;
+    const state=await action('getState'); if(state) renderState(state);
+  }
 }
 function renderView() {
   const subtitles = ui.view === 'subtitles';
@@ -244,7 +274,7 @@ function buildDownloadRow(item) {
   const metadata = node('div', 'task-metadata');
   copy.append(detailElement, metadata);
   let progressBar, percent;
-  if (running) {
+  if (running && status!=='waitinglogin') {
     const progress = progressOf(item), line = node('div', 'task-progress-line');
     progressBar = progressElement(progress, '视频下载进度');
     percent = node('span', 'task-percent');
@@ -257,9 +287,11 @@ function buildDownloadRow(item) {
     actions.append(actionButton(video ? '打开视频' : '打开文件', () => action('openFile', filePath(item))), actionButton('在文件夹中显示', () => action('revealFile', filePath(item))));
     if (video) actions.append(actionButton('翻译与字幕', () => { selectVideo(filePath(item)); ui.view = 'subtitles'; renderView(); $('content-scroll').scrollTop = 0; }));
   } else if (running) {
+    if(status==='waitinglogin') actions.append(actionButton('登录并继续',()=>showLogin(id)));
     const cancel = actionButton(status === 'cancelling' ? '正在取消…' : '取消下载', () => action('cancelDownload', id));
     cancel.disabled = status === 'cancelling'; actions.append(cancel);
-  } else actions.append(actionButton('重新下载', () => action('retryDownload', id)));
+  } else actions.append(actionButton('重新下载', () => { ui.dismissedSites.clear(); return action('retryDownload', id); }));
+  if (status === 'failed' && item.error?.code === 'wechat') actions.append(actionButton('打开微信分享页', () => action('openWeChatShare', item.sourceURL)));
   if (!running) actions.append(actionButton('移除记录', () => action('removeDownload', id), 'danger'));
   if (actions.children.length) copy.append(actions);
   row.append(copy);
@@ -545,26 +577,28 @@ document.querySelectorAll('[data-view]').forEach((button) => button.addEventList
 }));
 $('dismiss-notice').addEventListener('click', () => notice(''));
 $('share-text').addEventListener('input', () => {
+  $('channels-notice').hidden = !/https?:\/\/weixin\.qq\.com\/sph\/[a-z0-9_-]+/i.test($('share-text').value);
   $('download-button').disabled = ui.adding || !toolsReady() || !$('share-text').value.trim();
   $('preview-button').disabled = ui.previewBusy || !toolsReady() || !$('share-text').value.trim();
 });
 $('share-text').addEventListener('keydown', (event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); if (!$('download-button').disabled) $('download-button').click(); } });
 $('quality-select').addEventListener('change', () => action('saveSettings', { quality: $('quality-select').value }));
-$('browser-select').addEventListener('change', () => { renderLogin(); action('saveSettings', { browser: $('browser-select').value }); });
-$('open-website').addEventListener('click', async () => {
-  const text = $('share-text').value.trim();
-  if (!text) { notice('请先粘贴需要下载的视频链接。', true); return; }
-  $('open-website').disabled = true;
-  try { await call('saveSettings', { browser: 'session' }); await call('openWebsite', text); }
-  catch (error) { notice(errorMessage(error), true); }
-  finally { $('open-website').disabled = false; }
+$('browser-select').addEventListener('change', renderLogin);
+$('configure-site').addEventListener('click', async () => {
+  const text=$('site-url').value.trim() || $('share-text').value.trim();
+  if(!text) { $('site-url').focus(); $('site-url').setCustomValidity('请填写视频网站链接。'); $('site-url').reportValidity(); return; }
+  $('configure-site').disabled=true;
+  try { await call('configureSite',text,$('browser-select').value); }
+  catch(error) { $('site-url').setCustomValidity(errorMessage(error)); $('site-url').reportValidity(); }
+  finally { $('configure-site').disabled=false; }
 });
-$('choose-cookies').addEventListener('click', async () => {
-  const result = await action('chooseCookiesFile'), path = pathValue(result);
-  if (path) { ui.state.settings.cookiesFile = path; await action('saveSettings', { cookiesFile: path, browser: 'file' }); renderLogin(); }
-});
+$('site-url').addEventListener('input',()=>{ $('site-url').setCustomValidity(''); });
+$('start-login').addEventListener('click',()=>respondLogin(true));
+$('skip-login').addEventListener('click',()=>respondLogin(false));
+$('login-dialog').addEventListener('cancel',event=>{ event.preventDefault(); void respondLogin(false); });
 $('preview-button').addEventListener('click', async () => {
   const options = requestOptions(); if (!options.text || ui.previewBusy) return;
+  ui.dismissedSites.clear();
   ui.previewHidden = false; ui.previewBusy = true; $('preview-button').disabled = true; renderPreview();
   try {
     const result = await call('preview', options);
@@ -574,11 +608,12 @@ $('preview-button').addEventListener('click', async () => {
 });
 $('download-button').addEventListener('click', async () => {
   const options = requestOptions(); if (!options.text || ui.adding) return;
+  ui.dismissedSites.clear();
   ui.previewHidden = true; renderPreview();
   ui.adding = true; $('download-button').disabled = true; setText('download-button', '正在添加…');
   try {
     await call('addDownloads', options);
-    $('share-text').value = ''; ui.state.preview = null; renderPreview();
+    $('share-text').value = ''; $('channels-notice').hidden = true; ui.state.preview = null; renderPreview();
     ui.view = 'all'; renderView();
   } catch (error) { notice(errorMessage(error), true); }
   finally { ui.adding = false; setText('download-button', '添加下载'); $('download-button').disabled = !$('share-text').value.trim() || !toolsReady(); }

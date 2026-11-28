@@ -156,7 +156,12 @@ class NativeRuntime(private val context: Context) {
             }
             val result = out.get(5,TimeUnit.SECONDS); val errors = err.get(5,TimeUnit.SECONDS)
             ensureActive(); failure.get()?.let { throw it }
-            check(process.exitValue() == 0) { io.feather.videodownloader.android.core.readableError(errors) }
+            if (process.exitValue() != 0) {
+                if (tool == null && io.feather.videodownloader.android.core.explicitLoginError(errors)) {
+                    throw io.feather.videodownloader.android.core.SiteRequiresLogin()
+                }
+                error(io.feather.videodownloader.android.core.readableError(errors))
+            }
             result
         } finally {
             active.remove(id); terminate(running)

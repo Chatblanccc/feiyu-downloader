@@ -15,12 +15,12 @@ enum class Quality(val label: String, val format: String) {
 }
 enum class TaskState(val label: String) {
     QUEUED("排队中"), RESOLVING("解析中"), DOWNLOADING("下载中"), PROCESSING("合并中"), SAVING("保存中"),
-    COMPLETED("已完成"), FAILED("失败"), CANCELLED("已取消"), INTERRUPTED("已中断");
+    WAITING_LOGIN("等待登录"), COMPLETED("已完成"), FAILED("失败"), CANCELLED("已取消"), INTERRUPTED("已中断");
     val active get() = this in setOf(RESOLVING, DOWNLOADING, PROCESSING, SAVING)
 }
 enum class Site(val label: String, val domain: String) {
     DOUYIN("抖音", "www.douyin.com"), KUAISHOU("快手", "www.kuaishou.com"), BILIBILI("B站", "www.bilibili.com"),
-    YOUTUBE("YouTube", "www.youtube.com"), X("X", "x.com"), TIKTOK("TikTok", "www.tiktok.com");
+    YOUTUBE("YouTube", "www.youtube.com"), X("X", "x.com"), TIKTOK("TikTok", "www.tiktok.com"), WECHAT("微信", "weixin.qq.com");
     companion object {
         fun from(url: String): Site? {
             val h = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return null
@@ -28,7 +28,7 @@ enum class Site(val label: String, val domain: String) {
             return when { domain("douyin.com") || domain("iesdouyin.com") -> DOUYIN
                 domain("kuaishou.com") -> KUAISHOU; domain("bilibili.com") || domain("b23.tv") -> BILIBILI
                 domain("youtube.com") || domain("youtu.be") -> YOUTUBE; domain("x.com") || domain("twitter.com") -> X
-                domain("tiktok.com") -> TIKTOK; else -> null }
+                domain("tiktok.com") -> TIKTOK; h in setOf("mp.weixin.qq.com","weixin.qq.com","channels.weixin.qq.com") -> WECHAT; else -> null }
         }
     }
 }
@@ -62,7 +62,7 @@ fun readableError(text: String): String {
     val s = text.lowercase()
     return when {
         "no space left" in s || "enospc" in s -> "手机剩余空间不足，请清理空间后重试。"
-        "private" in s || "login" in s || "sign in" in s || "cookies" in s -> "网站需要登录或有效会话，请主动选择网站登录状态后重试。"
+        explicitLoginError(text) -> "网站要求使用有访问权限的账号登录。"
         "429" in s || "too many requests" in s -> "网站暂时限制了请求频率，请稍后重试。"
         "403" in s || "captcha" in s -> "网站拒绝了请求，可能需要登录、验证或稍后重试。"
         "unsupported url" in s -> "暂时无法解析这个链接，请使用单个视频的分享链接。"

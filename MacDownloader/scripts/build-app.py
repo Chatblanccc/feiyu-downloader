@@ -30,13 +30,14 @@ def source_hashes():
     return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in source_files()}
 
 def main():
-    global APP
+    global APP, OUTPUT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app-path', type=Path, help='Separate candidate bundle; preserve the accepted installed application')
+    parser.add_argument('--output-dir', type=Path, default=OUTPUT, help='Directory for the built app and installation instructions')
     parser.add_argument('--validation-dir', type=Path, help='Separate candidate evidence and source snapshot')
     options = parser.parse_args()
-    if options.app_path:
-        APP = options.app_path.expanduser().absolute()
+    OUTPUT = options.output_dir.expanduser().absolute()
+    APP = options.app_path.expanduser().absolute() if options.app_path else OUTPUT / "飞羽下载.app"
     before_build = source_hashes()
     public_key_path = ROOT / "updates" / "macos" / "public-key.txt"
     if not public_key_path.is_file():

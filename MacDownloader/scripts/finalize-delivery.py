@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Create a source archive matching the signed application's build snapshot."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -11,11 +12,17 @@ OUTPUT = ROOT / "outputs"
 
 
 def main():
-    resources = OUTPUT / "飞羽下载.app/Contents/Resources"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path, default=OUTPUT)
+    parser.add_argument('--validation-dir', type=Path, help='Location of the frozen source-snapshot from build-app.py')
+    options = parser.parse_args()
+    output = options.output_dir.expanduser().absolute()
+    resources = output / "飞羽下载.app/Contents/Resources"
     manifest_path = resources / "source-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     version = manifest["version"]
-    snapshot = ROOT / "work/validation" / ("v" + version) / "source-snapshot"
+    validation = options.validation_dir.expanduser().absolute() if options.validation_dir else ROOT / "work/validation" / ("v" + version)
+    snapshot = validation / "source-snapshot"
     sources = {}
     for name, expected in manifest["files"].items():
         path = snapshot / name
@@ -31,8 +38,8 @@ def main():
             sources["ThirdPartyNotices/" + path.name] = path
     sources["ThirdPartyNotices/tools-manifest.json"] = resources / "tools-manifest.json"
     ffmpeg = ROOT / "work/ffmpeg-build/ffmpeg-9.0.2.tar.xz"
-    destination = OUTPUT / f"FeiyuDownload-{version}-macOS-Source.zip"
-    with tempfile.TemporaryDirectory(dir=OUTPUT) as temporary:
+    destination = output / f"FeiyuDownload-{version}-macOS-Source.zip"
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
         candidate = Path(temporary) / destination.name
         with zipfile.ZipFile(candidate, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for name, path in sorted(sources.items()):

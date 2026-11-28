@@ -42,9 +42,9 @@ public final class DownloadEngine: @unchecked Sendable {
         try validateTools()
         if WeChatBrowserAdapter.supports(url) { return try await WeChatBrowserAdapter.resolve(url) }
         if KuaishouAdapter.supports(url) {
-            return try await KuaishouAdapter(http: http).resolve(url)
+            return try await KuaishouAdapter(http: http).resolve(url, authentication: authentication)
         }
-        let auth = try PreparedAuthentication(authentication)
+        let auth = try PreparedAuthentication(authentication, for: url)
         defer { auth.removeTemporaryFiles() }
         let arguments = commonArguments + auth.arguments + ["--dump-single-json", "--skip-download", "--", url.absoluteString]
         do {
@@ -57,8 +57,14 @@ public final class DownloadEngine: @unchecked Sendable {
             try Task.checkCancellation()
             guard DouyinBrowserAdapter.supports(url) else { throw error }
             // Public-page fallback uses a fresh, non-persistent system browser session.
-            if let browserResolver = browserResolver { return try await browserResolver(url) }
-            return try await DouyinBrowserAdapter.resolve(url: url)
+            do {
+                if let browserResolver { return try await browserResolver(url) }
+                return try await DouyinBrowserAdapter.resolve(url: url)
+            } catch let fallbackError {
+                try Task.checkCancellation()
+                if (error as? DownloadError)?.requiresSiteLogin == true { throw error }
+                throw fallbackError
+            }
         }
     }
 
@@ -73,7 +79,7 @@ public final class DownloadEngine: @unchecked Sendable {
         do { try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true) }
         catch { throw DownloadError.invalidDirectory }
         guard FileManager.default.isWritableFile(atPath: destination.path) else { throw DownloadError.invalidDirectory }
-        let auth = try PreparedAuthentication(authentication)
+        let auth = try PreparedAuthentication(authentication, for: metadata.sourceURL)
         defer { auth.removeTemporaryFiles() }
         let output = StructuredDownloadOutput(onProgress: onProgress)
         var formatSelector = quality.formatSelector
@@ -294,36 +300,43 @@ private struct PreparedAuthentication {
     let arguments: [String]
     let temporaryDirectory: URL?
 
-    init(_ source: CookieSource) throws {
+    init(_ source: CookieSource, for url: URL) throws {
+        let content: String
         switch source {
         case .none:
             arguments = ["--no-cookies", "--no-cookies-from-browser"]
             temporaryDirectory = nil
+            return
         case .browser(let browser):
             arguments = ["--no-cookies", "--cookies-from-browser", browser.rawValue]
             temporaryDirectory = nil
+            return
+        case .site(let site, let cookies):
+            guard LoginSite.identify(url) == site else { throw DownloadError.invalidCookieFile }
+            content = try site.scopedCookies(cookies)
         case .netscapeFile(let file):
             guard file.isFileURL, FileManager.default.isReadableFile(atPath: file.path),
                   let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
                   ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= 16 * 1_024 * 1_024,
-                  let content = try? String(contentsOf: file, encoding: .utf8),
-                  content.prefix(1_024).contains("Netscape HTTP Cookie File") || content.prefix(1_024).contains("HTTP Cookie File") else {
+                  let fileText = try? String(contentsOf: file, encoding: .utf8),
+                  fileText.prefix(1_024).contains("Netscape HTTP Cookie File") || fileText.prefix(1_024).contains("HTTP Cookie File") else {
                 throw DownloadError.invalidCookieFile
             }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("FeatherCookies-" + UUID().uuidString, isDirectory: true)
-            let copied = directory.appendingPathComponent("cookies.txt")
-            do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                       attributes: [.posixPermissions: 0o700])
-                try content.write(to: copied, atomically: true, encoding: .utf8)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copied.path)
-            } catch {
-                try? FileManager.default.removeItem(at: directory)
-                throw DownloadError.invalidCookieFile
-            }
-            arguments = ["--no-cookies-from-browser", "--cookies", copied.path]
-            temporaryDirectory = directory
+            content = fileText
         }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("FeatherCookies-" + UUID().uuidString, isDirectory: true)
+        let copied = directory.appendingPathComponent("cookies.txt")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                   attributes: [.posixPermissions: 0o700])
+            try content.write(to: copied, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copied.path)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw DownloadError.invalidCookieFile
+        }
+        arguments = ["--no-cookies-from-browser", "--cookies", copied.path]
+        temporaryDirectory = directory
     }
 
     func removeTemporaryFiles() {

@@ -154,13 +154,15 @@ internal object KuaishouWebAdapter {
             return if (value.optString("type") == "id") table.optJSONObject(value.optString("id")) else value
         }
         val detail = requireNotNull(objectAt(query.optJSONObject(key))) { "快手网页的视频引用无效。" }
-        check(detail.optInt("status") == 1 && detail.optInt("type") == 1 && !detail.optBoolean("private") && !detail.optBoolean("isPrivate")) {
+        if (detail.optBoolean("private") || detail.optBoolean("isPrivate")) throw io.feather.videodownloader.android.core.SiteRequiresLogin()
+        check(detail.optInt("status") == 1 && detail.optInt("type") == 1) {
             "快手视频当前不是可访问的公开单视频，请检查访问权限。"
         }
         val photo = requireNotNull(objectAt(detail.optJSONObject("photo"))) { "快手网页没有返回视频内容。" }
-        check(photo.optString("id") == requestedId && !photo.optBoolean("private") && !photo.optBoolean("isPrivate")) { "快手网页的视频编号或访问状态不匹配。" }
+        check(photo.optString("id") == requestedId) { "快手网页的视频编号不匹配。" }
+        if (photo.optBoolean("private") || photo.optBoolean("isPrivate")) throw io.feather.videodownloader.android.core.SiteRequiresLogin()
         val author = objectAt(detail.optJSONObject("author"))
-        check(author?.optBoolean("private") != true && author?.optBoolean("isPrivate") != true) { "快手作者当前不允许公开访问。" }
+        if (author?.optBoolean("private") == true || author?.optBoolean("isPrivate") == true) throw io.feather.videodownloader.android.core.SiteRequiresLogin()
         val formats = JSONArray()
         fun append(representation: JSONObject) {
             if (formats.length() >= 32) return

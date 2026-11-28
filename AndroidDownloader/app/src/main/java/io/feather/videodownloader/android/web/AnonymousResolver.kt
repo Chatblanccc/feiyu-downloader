@@ -50,6 +50,7 @@ class AnonymousResolverService:Service() {
     private fun start(url:String) {
         // A rapid rebind may reuse this service after its prior task finished.
         dispose();finished=false;target=null
+        if (isWeChatShare(url)) { startWeChat(url); return }
         if(Site.from(url)!=Site.DOUYIN){finish(null);return}
         if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             finish(null,"请更新手机的 Android System WebView 后重试抖音解析。");return
@@ -105,6 +106,78 @@ class AnonymousResolverService:Service() {
             handler.postDelayed(this,500)
         } };handler.post(poll)
     }
+    private fun startWeChat(source: String) {
+        val article = URI(source).host.equals("mp.weixin.qq.com", ignoreCase = true)
+        val script = assets.open("wechat-media.js").bufferedReader().use { it.readText() }
+        val online = channelsEndpoint(source)
+        var requestedOnline = false
+        val started = SystemClock.elapsedRealtime()
+        fun loadOnline(view: WebView): Boolean {
+            if (online == null || requestedOnline) return false
+            requestedOnline = true
+            view.loadUrl(online)
+            return true
+        }
+        val view = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mediaPlaybackRequiresUserGesture = true
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                    if (!r.isForMainFrame || r.url.toString() == online) return false
+                    return r.url.scheme != "https" || if (article) r.url.host != "mp.weixin.qq.com"
+                        else !isWeChatShare(r.url.toString()) || r.url.host == "mp.weixin.qq.com"
+                }
+                override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
+                    if (r.isForMainFrame && !loadOnline(v)) finish(null, "微信分享页未能打开，请检查网络后重试。")
+                }
+            }
+        }
+        web = view
+        val poll = object : Runnable {
+            override fun run() {
+                if (finished || web !== view) return
+                if (SystemClock.elapsedRealtime() - started > 7000 && loadOnline(view)) {
+                    handler.postDelayed(this, 400)
+                    return
+                }
+                val page = view.url
+                view.evaluateJavascript(script) { value ->
+                    if (finished || web !== view) return@evaluateJavascript
+                    val raw = runCatching { JSONArray("[$value]").opt(0) as? String }.getOrNull()
+                    if (raw != null && raw.length < 256000) {
+                        val info = runCatching { JSONObject(raw) }.getOrNull()
+                        if (info?.optBoolean("coverOnly") == true && online != null || requestedOnline && page != online) {
+                            loadOnline(view)
+                            handler.postDelayed(this, 400)
+                            return@evaluateJavascript
+                        }
+                        if (info?.has("message") == true) { finish(null, info.getString("message").take(200)); return@evaluateJavascript }
+                        if (info?.optJSONArray("formats")?.length() in 1..16) {
+                            if (requestedOnline) {
+                                val checked = runCatching { channelsDownloadInfo(info!!, source) }.getOrNull()
+                                finish(checked?.toString(), "未能验证视频号的媒体地址，请重新解析。")
+                            } else {
+                                finish(info!!.put("webpage_url", source).toString())
+                            }
+                            return@evaluateJavascript
+                        }
+                    }
+                    handler.postDelayed(this, 400)
+                }
+            }
+        }
+        CookieManager.getInstance().removeAllCookies {
+            if (!finished && web === view) {
+                view.loadUrl(source.replaceFirst("http://", "https://"))
+                handler.post(poll)
+            }
+        }
+        handler.postDelayed({ if (web === view) finish(null, "微信页面没有返回可下载的视频，请在微信中打开原文确认。") }, 30000)
+    }
+
     private fun updateTarget(url:String){target=(Regex("/(?:video|share/video)/(\\d+)").find(url)?.groupValues?.get(1) ?: Regex("[?&]modal_id=(\\d+)").find(url)?.groupValues?.get(1))?.takeIf{it.length<=32} ?: target}
     private fun accept(value:String) {
         runCatching {
@@ -125,4 +198,54 @@ class AnonymousResolverService:Service() {
     private fun finish(result:String?,error:String?=null){if(finished)return;finished=true;runCatching{reply?.send(Message.obtain(null,2).apply{data=Bundle().apply{putString("result",result);putString("error",error)}})};dispose()}
     private fun dispose(){handler.removeCallbacksAndMessages(null);web?.apply{stopLoading();removeJavascriptInterface("FeiyuNative");clearCache(true);clearHistory();destroy()};web=null;CookieManager.getInstance().removeAllCookies(null);WebStorage.getInstance().deleteAllData()}
     override fun onDestroy(){dispose();super.onDestroy()}
+}
+
+internal fun isWeChatShare(source: String): Boolean = runCatching {
+    val url = URI(source)
+    url.scheme in setOf("http","https") && url.userInfo == null && url.port == -1 && when (url.host?.lowercase()) {
+        "mp.weixin.qq.com" -> url.path == "/s" || url.path.startsWith("/s/")
+        "weixin.qq.com" -> url.path.startsWith("/sph/")
+        "channels.weixin.qq.com" -> url.path.startsWith("/finder-preview/pages/")
+        else -> false
+    }
+}.getOrDefault(false)
+
+
+private fun channelsDownloadInfo(info: JSONObject, source: String): JSONObject {
+    val id = URI(source).rawPath.substringAfterLast('/')
+    require(info.optString("id") == id)
+    val title = info.getString("title").trim().take(300)
+    require(title.isNotEmpty())
+    fun mediaURL(value: String): Boolean = runCatching {
+        val uri = URI(value)
+        uri.scheme == "https" && uri.host?.lowercase()?.endsWith(".video.qq.com") == true &&
+            uri.rawUserInfo == null && uri.port == -1
+    }.getOrDefault(false)
+    val incoming = info.getJSONArray("formats")
+    val formats = JSONArray()
+    for (i in 0 until minOf(incoming.length(), 16)) {
+        val format = incoming.getJSONObject(i)
+        val url = format.getString("url")
+        if (!mediaURL(url)) continue
+        val width = format.getInt("width")
+        val height = format.getInt("height")
+        if (width !in 1..65535 || height !in 1..65535) continue
+        formats.put(JSONObject().put("format_id", "wechat-$i").put("ext", "mp4").put("url", url)
+            .put("width", width).put("height", height).put("vcodec", "unknown").put("acodec", "unknown"))
+    }
+    require(formats.length() > 0)
+    return JSONObject().put("id", id).put("title", title).put("webpage_url", source)
+        .put("formats", formats).put("extractor", "微信视频号").put("extractor_key", "Generic")
+        .put("http_headers", JSONObject().put("Referer", "https://channels.weixin.qq.com/")).apply {
+            info.optString("thumbnail").takeIf(::mediaURL)?.let { put("thumbnail", it) }
+            info.optDouble("duration").takeIf { it.isFinite() && it > 0 }?.let { put("duration", it) }
+        }
+}
+
+internal fun channelsEndpoint(source: String): String? {
+    if (!isWeChatShare(source)) return null
+    val uri = URI(source)
+    if (!uri.host.equals("weixin.qq.com", true) || !Regex("/sph/[A-Za-z0-9_-]{1,128}").matches(uri.rawPath)) return null
+    return android.net.Uri.parse("https://ynvan.com/api/parse").buildUpon()
+        .appendQueryParameter("url", "https://weixin.qq.com" + uri.rawPath).build().toString()
 }

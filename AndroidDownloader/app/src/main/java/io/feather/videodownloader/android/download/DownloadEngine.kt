@@ -17,34 +17,54 @@ class DownloadEngine(private val context: Context, val runtime: NativeRuntime = 
     fun cancel(id:String){httpRequests.remove(id)?.disconnect();runtime.cancel(id)}
     fun cancelAll(){httpRequests.values.toList().forEach{it.disconnect()};httpRequests.clear();runtime.cancelAll()}
     fun directory(id: String) = File(base,id).apply { mkdirs() }
-    suspend fun probe(id: String, url: String, authentication: String): MediaInfo = withContext(Dispatchers.IO) {
+    internal suspend fun <T> authenticated(id: String, url: String, mode: String, run: suspend (File?) -> T): T =
+        withSiteAuthentication(url, mode, { site -> withContext(Dispatchers.IO) { CookieVault(context).preferredSource(site) } }) { source ->
+            if (source == "none") run(null)
+            else {
+                val cookie=withContext(NonCancellable + Dispatchers.IO) { CookieVault(context).snapshot(Site.from(url),source,id) }
+                try {
+                    currentCoroutineContext().ensureActive()
+                    run(cookie)
+                } finally {
+                    cookie?.delete()
+                }
+            }
+        }
+
+    suspend fun probe(id: String, url: String, cookie: File? = null): MediaInfo = withContext(Dispatchers.IO) {
         val work = directory(id)
-        val cookie = CookieVault(context).snapshot(Site.from(url),authentication,id)
         try {
             withTimeoutOrNull(90000) {
             val cancellation=launch(start=CoroutineStart.UNDISPATCHED){try{awaitCancellation()}finally{httpRequests.remove(id)?.disconnect()}}
             try {
             val raw = try {
-                if (Site.from(url)==Site.TIKTOK && authentication=="none") TikTokAdapter.resolve(url){c->if(c==null)httpRequests.remove(id)else httpRequests[id]=c}
-                else if (Site.from(url)==Site.KUAISHOU && authentication=="none") {
+                if (isWeChatShare(url)) AnonymousResolver.resolve(context, url)
+                else if (Site.from(url)==Site.TIKTOK && cookie==null) TikTokAdapter.resolve(url){c->if(c==null)httpRequests.remove(id)else httpRequests[id]=c}
+                else if (Site.from(url)==Site.KUAISHOU && cookie==null) {
                     try {kuaishou(url){c->if(c==null)httpRequests.remove(id)else httpRequests[id]=c}}
                     catch(e:Exception){if(e is CancellationException)throw e;KuaishouWebAdapter.resolve(url){c->if(c==null)httpRequests.remove(id)else httpRequests[id]=c}}
                 }
                 else runtime.run(id,listOf("--dump-single-json","--skip-download") + authArgs(cookie) + listOf("--",url),work,true)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (Site.from(url)==Site.DOUYIN && authentication=="none") AnonymousResolver.resolve(context,url)
+                if (Site.from(url)==Site.DOUYIN && cookie==null) {
+                    try { AnonymousResolver.resolve(context,url) }
+                    catch (fallback: Exception) {
+                        if (fallback is CancellationException) throw fallback
+                        throw if (e is SiteRequiresLogin) e else fallback
+                    }
+                }
                 else throw e
             }
             decode(raw)
             } finally {cancellation.cancel();httpRequests.remove(id)?.disconnect()}
             } ?: error("视频解析等待过久，已停止并释放资源，请稍后重试。")
-        } finally { httpRequests.remove(id)?.disconnect();cookie?.delete() }
+        } finally { httpRequests.remove(id)?.disconnect() }
     }
     private fun authArgs(cookie: File?) = if (cookie == null) listOf("--no-cookies","--no-cookies-from-browser") else listOf("--no-cookies-from-browser","--cookies",cookie.path)
-    suspend fun download(id: String, url: String, quality: Quality, authentication: String, info: MediaInfo,
+    suspend fun download(id: String, quality: Quality, cookie: File?, info: MediaInfo,
                          progress: (Progress)->Unit): File = withContext(Dispatchers.IO) {
-        val work = directory(id); val cookie = CookieVault(context).snapshot(Site.from(url),authentication,id)
+        val work = directory(id)
         var final: File? = null
         val metadata = File(work,"metadata.json").apply { writeText(requireNotNull(info.raw)) }
         try {
@@ -69,7 +89,7 @@ class DownloadEngine(private val context: Context, val runtime: NativeRuntime = 
                 check(it.isFile && it.length()>0) { "下载结果为空，请重试。" }
                 verifyMedia(id,it,quality==Quality.AUDIO)
             }
-        } finally { metadata.delete(); cookie?.delete() }
+        } finally { metadata.delete() }
     }
     internal suspend fun verifyMedia(id:String,file:File,audio:Boolean) {
         // A CDN may return a 200 HTML challenge under an .mp4 filename.

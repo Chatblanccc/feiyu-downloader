@@ -1,6 +1,6 @@
 {
   "name": "feiyu-downloader",
-  "version": "0.4.1",
+  "version": "0.4.4",
   "description": "飞羽下载 · 视频下载、翻译与字幕",
   "main": "src/main.cjs",
   "author": "Feiyu",
@@ -58,6 +58,10 @@
           "!功能验证记录.json",
           "!**/.*"
         ]
+      },
+      {
+        "from": "../Shared/wechat-media.js",
+        "to": "wechat-media.js"
       }
     ],
     "win": {

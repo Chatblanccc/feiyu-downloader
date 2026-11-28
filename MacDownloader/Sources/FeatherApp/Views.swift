@@ -196,7 +196,6 @@ struct FeatherRootView: View {
                     ForEach(DownloadQuality.allCases, id: \.self) { value in Text(value.displayName).tag(value) }
                 }.labelsHidden().pickerStyle(.menu).frame(width: 138)
                 Spacer()
-                authenticationMenu
             }.font(.system(size: 11))
 
             if let error = model.previewError {
@@ -212,23 +211,6 @@ struct FeatherRootView: View {
         .padding(20)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.black.opacity(0.065)))
-    }
-
-    private var authenticationMenu: some View {
-        Menu {
-            Button("不使用登录凭据") { model.setNoCookies() }
-            Divider()
-            ForEach(Browser.allCases, id: \.self) { browser in
-                Button("使用 \(browser.displayName) 登录状态…") { model.setBrowser(browser) }
-            }
-            Divider()
-            Button("导入 cookies 文件…") { model.importCookies() }
-            Button("查看登录说明…") { model.showSettings = true }
-        } label: {
-            Label(model.cookieLabel, systemImage: "person.crop.circle")
-                .lineLimit(1).frame(maxWidth: 245, alignment: .trailing)
-        }.menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
-            .help("仅在你主动选择后，读取指定浏览器的登录状态或 cookies 文件")
     }
 
     private func previewCard(_ metadata: VideoMetadata) -> some View {
@@ -664,24 +646,7 @@ struct FeatherSettingsView: View {
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
             Divider()
-            VStack(alignment: .leading, spacing: 12) {
-                Label("登录凭据", systemImage: "person.crop.circle").font(.system(size: 13, weight: .semibold))
-                Text("部分平台需要你已登录的浏览器会话。只有主动选择后，下载引擎才会读取指定浏览器的 cookies；macOS 可能要求授权钥匙串或文件访问。")
-                    .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(4)
-                HStack {
-                    Text(model.cookieLabel).font(.system(size: 12, weight: .medium)).lineLimit(2)
-                    Spacer()
-                    Menu("选择浏览器") {
-                        ForEach(Browser.allCases, id: \.self) { browser in Button(browser.displayName) { model.setBrowser(browser) } }
-                    }.fixedSize()
-                }
-                HStack {
-                    Button("不使用登录凭据") { model.setNoCookies() }
-                    Button("导入 cookies 文件…") { model.importCookies() }
-                }
-                Text("也可导入 Netscape 格式的 cookies.txt 文件。凭据只传给本机下载引擎，飞羽不会上传它们；每次启动默认不使用登录凭据。")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).lineSpacing(4)
-            }
+            SiteLoginSettings(logins: model.siteLogins, currentSite: LoginSite.identify(model.extractedURLs.first))
             Divider()
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -693,7 +658,7 @@ struct FeatherSettingsView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(3)
             }
             Divider()
-            Text("若解析失败，可检查网络或选择登录凭据后重试。平台的登录、地区和访问条件会影响可下载内容，失败原因会保留在任务中。")
+            Text("若解析失败，可查看任务中的具体原因。平台的地区和账号访问条件会影响可下载内容。")
                 .font(.system(size: 11)).foregroundStyle(.secondary).lineSpacing(3)
         }.padding(28).frame(width: 560).tint(featherBlue)
     }

@@ -15,7 +15,9 @@
 - **macOS**：Sparkle 2.10.0。更新源固定为 `https://raw.githubusercontent.com/Chatblanccc/feiyu-downloader/main/updates/macos/appcast.xml`。应用内固定 Ed25519 公钥，更新压缩包和整个 appcast 都必须经过签名；解压前验证。支持的程序位置需可写，从只读 DMG 运行时应先复制到 Applications。
 - **Windows**：electron-updater 6.8.9 + NSIS，使用公开 GitHub provider。发布完整 EXE、`latest.yml` 和构建产生的 `.blockmap`；客户端默认完整下载并验证 SHA512。检查只接受稳定版本。安装前保存任务并退出，再由 NSIS 在原位置升级。
 
-默认的双平台正式发布从 **0.4.0** 起共用版本号，使用一个正式 Release（如 `v0.4.0`）。单独更新 macOS 时必须使用下文的 `--mac-only` 流程。不要把只有某个平台资产的 Release 设为 GitHub Latest，否则另一平台的客户端可能找不到更新描述文件。只修改源码或建立 tag 不构成完整更新发布。
+双桌面端共用版本号时，可使用一个正式 Release（如 `v0.4.0`）。各平台版本独立时，按平台发布。Windows 的正式 Release 设为 GitHub Latest，同一标签下提供安装器、`latest.yml` 和 `.blockmap`。Mac 使用独立的预发布标签，由 main 上的签名 appcast 指定更新包。Android 内测包使用 `android-v` 前缀的预发布标签，用户下载 APK 覆盖安装。
+
+2026-11-29 的三端版本分别为 Windows `v0.4.4`、macOS `v0.5.8`（build 20）和 Android `android-v0.1.0-alpha05`（versionCode 5）。旧交付附件在新包公开下载并比对哈希、桌面更新入口验证后清理。
 
 ## 签名与密钥
 
@@ -45,7 +47,7 @@ python3 scripts/prepare-release.py \
 
 ## 单独准备 macOS 更新
 
-本次 macOS 更新到 **0.5.7（build 19）**，Windows 继续使用 0.4.1，Android 继续使用 0.1.0-alpha02，保持它们的版本与安装包原样。先验收 Mac 应用、DMG 和对应源码包，提交本次源码及[发布说明](releases/0.5.7.md)，然后显式指定：
+以下以此前的 **0.5.7（build 19）** 为例。先验收 Mac 应用、DMG 和对应源码包，提交本次源码及[发布说明](releases/0.5.7.md)，然后显式指定：
 
 ```sh
 python3 scripts/prepare-release.py \

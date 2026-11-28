@@ -6,8 +6,6 @@ import android.webkit.*
 import android.widget.*
 import android.view.ViewGroup
 import io.feather.videodownloader.android.core.Site
-import java.io.File
-import java.net.URI
 
 class SiteSessionActivity : Activity() {
     private var view: WebView?=null
@@ -15,29 +13,33 @@ class SiteSessionActivity : Activity() {
         super.onCreate(savedInstanceState)
         val site=runCatching{Site.valueOf(intent.getStringExtra("site") ?: "")}.getOrElse{finish();return}
         val manager=CookieManager.getInstance();manager.setAcceptCookie(true)
-        val export=intent.getStringExtra("export")
-        if(export!=null) {
-            @Suppress("DEPRECATION") val receiver=intent.getParcelableExtra<ResultReceiver>("receiver")
-            try {
-                check(export.matches(Regex("cookie-[a-zA-Z0-9-]+\\.txt")))
-                val cookies=manager.getCookie("https://${site.domain}/") ?: error("请先在设置中打开${site.label}并完成登录。")
-                val rows=cookies.split(';').mapNotNull { piece ->
-                    val pair=piece.trim().split('=',limit=2)
-                    if(pair.size==2 && pair[0].isNotBlank() && !piece.contains('\n') && !piece.contains('\t'))
-                        "${site.domain}\tFALSE\t/\tTRUE\t0\t${pair[0]}\t${pair[1]}" else null
-                }
-                check(rows.isNotEmpty()){"未获得可用网站会话。"}
-                File(cacheDir,export).writeText("# Netscape HTTP Cookie File\n"+rows.joinToString("\n")+"\n")
-                receiver?.send(1,Bundle())
-            } catch(e: Exception){receiver?.send(0,Bundle().apply{putString("error",e.message)})}
-            finish();return
-        }
         if(intent.getBooleanExtra("clear",false)) {
             manager.removeAllCookies { manager.flush();WebStorage.getInstance().deleteAllData();finish() };return
         }
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,16,16,0)}
         layout.addView(TextView(this).apply{text="${site.label} · ${site.domain}\n请自行完成登录或验证，完成后返回飞羽。";textSize=15f;setPadding(8,8,8,12)})
-        layout.addView(Button(this).apply{text="完成，返回飞羽下载";setOnClickListener{manager.flush();finish()}})
+        val continuing=intent.getBooleanExtra("continue",false)
+        layout.addView(Button(this).apply {
+            text=if(continuing) "完成登录并继续" else "完成，返回飞羽下载"
+            setOnClickListener {
+                try {
+                    CookieVault(this@SiteSessionActivity).approveWebSession(site,manager::getCookie)
+                    manager.flush()
+                } catch(e:Exception) {
+                    Toast.makeText(this@SiteSessionActivity,e.message ?: "无法保存网站登录状态。",Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                setResult(RESULT_OK, android.content.Intent().putExtra("site",site.name))
+                finish()
+            }
+        })
+        if(continuing) layout.addView(Button(this).apply {
+            text="改用已导出的 Cookie 文件"
+            setOnClickListener {
+                setResult(RESULT_OK, android.content.Intent().putExtra("site",site.name).putExtra("import",true))
+                finish()
+            }
+        })
         val web=WebView(this);view=web
         web.settings.javaScriptEnabled=true;web.settings.domStorageEnabled=true
         web.settings.allowFileAccess=false;web.settings.allowContentAccess=false

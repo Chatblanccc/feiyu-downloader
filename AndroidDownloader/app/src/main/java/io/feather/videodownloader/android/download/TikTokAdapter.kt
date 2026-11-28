@@ -50,10 +50,10 @@ object TikTokAdapter {
                     challengeCookie(html, checkCancellation)?.let { cookie ->
                         parse(fetch(page, deadline, connection, checkCancellation, cookie).first, id, requested)?.let { return it }
                     }
-                    last = IllegalStateException("TikTok 没有返回此公开视频的信息；请确认视频可访问，或主动选择网站登录状态后重试。")
+                    last = IllegalStateException("TikTok 没有返回此公开视频的信息；请确认视频可访问，或稍后重试。")
                 } catch (e: Exception) {
                     checkCancellation()
-                    if (e is CancellationException || Thread.currentThread().isInterrupted) throw e
+                    if (e is CancellationException || e is io.feather.videodownloader.android.core.SiteRequiresLogin || Thread.currentThread().isInterrupted) throw e
                     last = e
                 }
                 check(System.nanoTime() < deadline) { "TikTok 解析超时，已停止并释放网络连接。" }
@@ -126,7 +126,7 @@ object TikTokAdapter {
         val regular = script("__UNIVERSAL_DATA_FOR_REHYDRATION__")?.optJSONObject("__DEFAULT_SCOPE__")?.optJSONObject("webapp.video-detail")?.optJSONObject("itemInfo")?.optJSONObject("itemStruct")
         val item = embed ?: regular ?: return null
         check(item.optString("id") == id) { "TikTok 返回的视频与分享链接不一致。" }
-        check(!item.optBoolean("privateItem") && !item.optBoolean("isContentClassified")) { "此视频需要网站登录后访问。" }
+        if (item.optBoolean("privateItem") || item.optBoolean("isContentClassified")) throw io.feather.videodownloader.android.core.SiteRequiresLogin()
         val video = item.optJSONObject("video") ?: return null
         val meta = video.optJSONObject("videoMeta") ?: video
         val formats = JSONArray(); val urls = linkedSetOf<String>()

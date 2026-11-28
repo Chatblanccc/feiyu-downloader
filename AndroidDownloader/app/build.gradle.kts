@@ -5,6 +5,7 @@ plugins {
     id("org.jetbrains.kotlin.kapt")
 }
 android {
+    sourceSets.getByName("main").assets.srcDir("../../Shared")
     namespace = "io.feather.videodownloader.android"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
@@ -12,8 +13,8 @@ android {
         applicationId = "io.feather.videodownloader.android"
         minSdk = 29
         targetSdk = 37
-        versionCode = providers.gradleProperty("feiyuVersionCode").orElse("2").get().toInt()
-        versionName = "0.1.0-alpha02"
+        versionCode = providers.gradleProperty("feiyuVersionCode").orElse("5").get().toInt()
+        versionName = "0.1.0-alpha05"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "RUNTIME_VERSION", "\"0.18.1-feiyu.3\"")
