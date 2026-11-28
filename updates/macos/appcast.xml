@@ -6,24 +6,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <link>https://github.com/Chatblanccc/feiyu-downloader/releases</link>
     <description>用户主动检查的 macOS 测试版本更新</description>
     <item>
-      <title>飞羽下载 0.5.7</title>
-      <pubDate>Sat, 28 Nov 2026 10:44:50 +0000</pubDate>
-      <sparkle:version>19</sparkle:version>
-      <sparkle:shortVersionString>0.5.7</sparkle:shortVersionString>
+      <title>飞羽下载 0.5.8</title>
+      <pubDate>Sat, 28 Nov 2026 16:29:03 +0000</pubDate>
+      <sparkle:version>20</sparkle:version>
+      <sparkle:shortVersionString>0.5.8</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description># 飞羽下载 macOS 0.5.7
+      <description># 飞羽下载 macOS 0.5.8
 
-- 移除 AI 视频修复，包括侧栏、下载任务上的修复按钮、常规增强、SeedVR2 和按需下载组件。升级会保留已有视频、字幕、任务记录和此前下载的模型。
-- 保留视频下载、翻译与字幕导出。相较上一个 GitHub Mac 版本，新增微信公众号原生视频和视频号分享链接下载。视频号页面只返回封面时，应用会将公开短链接交给求原图（ynvan.com）解析，再从腾讯媒体地址下载。
+粘贴视频链接后可直接预览或加入下载队列。飞羽先尝试匿名访问。网站明确要求登录时，飞羽会自动使用该网站已授权的登录状态。
 
-Apple Silicon Mac 可下载 `FeiyuDownload-0.5.7-macOS-arm64.dmg`，打开后将「飞羽下载」拖入「应用程序」。视频下载需要 macOS 13 或更高版本，翻译与字幕需要 macOS 26 或更高版本。
+- 首次使用或登录过期时，在弹出的官网窗口完成登录，再点击「登录后继续」，即可接回原来的预览或下载任务。
+- 同一网站的预览和下载可以共用已授权的登录。可在「下载设置 → 网站登录」中忘记该网站的登录，也可按站点导入 Netscape 格式的 Cookie 文件。授权资料保存在本机钥匙串。
 
-本版为 build 19。DMG 内的应用使用本地 ad-hoc 签名，尚未获得 Apple Developer ID 签名与公证。已有用户也可在飞羽下载中点击「检查更新…」，通过 Sparkle 获取签名更新。
+本版为 **0.5.8（build 20）**，适用于 Apple Silicon Mac。下载视频需要 macOS 13 或更新版本，翻译与字幕需要 macOS 26 或更新版本。首次安装请打开 `FeiyuDownload-0.5.8-macOS-arm64.dmg`，将「飞羽下载」拖入「应用程序」。已安装飞羽的用户可点击「检查更新…」获取签名更新。
+
+DMG 内的应用使用本地 ad-hoc 签名，尚未取得 Apple Developer ID 签名与公证。
 </description>
-      <enclosure url="https://github.com/Chatblanccc/feiyu-downloader/releases/download/v0.5.7/FeiyuDownload-0.5.7-macOS-arm64.zip" length="84169779" type="application/octet-stream" sparkle:edSignature="X90iCx+11pZasEnHH3V71EijFq1v7uawMPRjjplDMHIH2iBmZtRa4RaFwkdHubLo5oE0h2DG7NQR9W5/7MXFAQ==" sparkle:os="macos"></enclosure>
+      <enclosure url="https://github.com/Chatblanccc/feiyu-downloader/releases/download/v0.5.8/FeiyuDownload-0.5.8-macOS-arm64.zip" length="84253795" type="application/octet-stream" sparkle:edSignature="GP47Rha/TEaUzrk+0Mt3sdW+lSFGyCbNu833b7gU62/8SBPAZze6uqXgXCZUE/yG2+bAELcLGrZddN98KHeOCg==" sparkle:os="macos"></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 4ejkb43lLr32w+B5hdXC1jmmTiyDMJuXMyEjC/88+hf3gmpNwf/QxA+QCH/Chqxu05mijn2gZAuGabcV0cm4Aw==
-length: 2227
+edSignature: WiSOb41zh0NqmZQ11VnMaeE2N3VqlHqs02Ia78WXSPb5caVYH1PSHuzRzWtnG2g6l6IOibeVCgMjuqYXKFxpCQ==
+length: 2309
 -->
