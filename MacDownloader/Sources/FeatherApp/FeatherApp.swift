@@ -7,20 +7,18 @@ import Darwin
 @main enum FeatherLauncher {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
-        if arguments.contains("--smoke-test") || arguments.contains("--integration-test") || arguments.contains("--diagnose") || arguments.contains("--ui-lifecycle-test") || arguments.contains("--history-deletion-test") || arguments.contains("--subtitle-worker") || arguments.contains("--subtitle-capabilities") || arguments.contains("--subtitle-integration-test") || arguments.contains("--video-repair-integration-test") {
+        if arguments.contains("--smoke-test") || arguments.contains("--integration-test") || arguments.contains("--diagnose") || arguments.contains("--ui-lifecycle-test") || arguments.contains("--history-deletion-test") || arguments.contains("--subtitle-worker") || arguments.contains("--subtitle-capabilities") || arguments.contains("--subtitle-integration-test") {
             let application = NSApplication.shared
             application.setActivationPolicy(.prohibited)
             let task = Task {
                 let status: Int32
-                if arguments.contains("--video-repair-integration-test") {
-                    status = await VideoRepairCLI.run(arguments)
-                } else if arguments.contains("--subtitle-worker") || arguments.contains("--subtitle-capabilities") || arguments.contains("--subtitle-integration-test") {
+                if arguments.contains("--subtitle-worker") || arguments.contains("--subtitle-capabilities") || arguments.contains("--subtitle-integration-test") {
                     status = await SubtitleCLI.run(arguments)
                 } else { status = await FeatherCLI.run(arguments) }
                 fflush(stdout)
                 exit(status)
             }
-            if arguments.contains("--subtitle-worker") || arguments.contains("--video-repair-integration-test") {
+            if arguments.contains("--subtitle-worker") {
                 // Route external CLI cancellation through task cleanup, so native
                 // services and owned helper groups stop before this process exits.
                 signal(SIGTERM, SIG_IGN)

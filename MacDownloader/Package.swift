@@ -7,7 +7,6 @@ let package = Package(
     products: [
         .library(name: "DownloadCore", targets: ["DownloadCore"]),
         .library(name: "SubtitleCore", targets: ["SubtitleCore"]),
-        .library(name: "VideoRepairCore", targets: ["VideoRepairCore"]),
         .executable(name: "FeatherApp", targets: ["FeatherApp"])
     ],
     dependencies: [
@@ -16,12 +15,10 @@ let package = Package(
     targets: [
         .target(name: "DownloadCore"),
         .target(name: "SubtitleCore", dependencies: ["DownloadCore"]),
-        .target(name: "VideoRepairCore", dependencies: ["DownloadCore"]),
         .executableTarget(name: "FeatherApp", dependencies: [
-            "DownloadCore", "SubtitleCore", "VideoRepairCore", .product(name: "Sparkle", package: "Sparkle")
+            "DownloadCore", "SubtitleCore", .product(name: "Sparkle", package: "Sparkle")
         ], linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
-        .testTarget(name: "DownloadCoreTests", dependencies: ["DownloadCore"]),
-        .testTarget(name: "VideoRepairCoreTests", dependencies: ["VideoRepairCore", "DownloadCore"])
+        .testTarget(name: "DownloadCoreTests", dependencies: ["DownloadCore"])
     ],
     swiftLanguageVersions: [.v5]
 )

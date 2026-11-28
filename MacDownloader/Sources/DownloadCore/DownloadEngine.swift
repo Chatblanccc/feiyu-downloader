@@ -40,6 +40,7 @@ public final class DownloadEngine: @unchecked Sendable {
         guard let url = ShareLinkParser.urls(in: shareText).first else { throw DownloadError.noURL }
         try Task.checkCancellation()
         try validateTools()
+        if WeChatBrowserAdapter.supports(url) { return try await WeChatBrowserAdapter.resolve(url) }
         if KuaishouAdapter.supports(url) {
             return try await KuaishouAdapter(http: http).resolve(url)
         }
@@ -231,23 +232,34 @@ private struct PreparedMediaInfo {
     private let temporaryDirectory: URL?
 
     init(_ metadata: VideoMetadata) throws {
-        guard let video = metadata.resolvedMediaURL else {
+        if metadata.resolvedMediaURL == nil && metadata.formats.allSatisfy({ $0.resolvedURL == nil }) {
             infoFile = nil; temporaryDirectory = nil; return
         }
-        let mediaURLs = [video] + (metadata.resolvedAudioURL.map { [$0] } ?? [])
+        let mediaURLs = metadata.formats.compactMap(\.resolvedURL) + [metadata.resolvedMediaURL].compactMap { $0 } + (metadata.resolvedAudioURL.map { [$0] } ?? [])
         guard mediaURLs.allSatisfy({ $0.scheme?.lowercased() == "https" || $0.host == "127.0.0.1" }),
               metadata.httpHeaders.allSatisfy({ !$0.key.contains("\n") && !$0.key.contains("\r") && !$0.value.contains("\n") && !$0.value.contains("\r") }) else {
             throw DownloadError.invalidMetadata
         }
-        var videoFormat: [String: Any] = ["format_id": "feather-video", "url": video.absoluteString,
-                                           "ext": metadata.formats.first?.fileExtension ?? "mp4",
-                                           "vcodec": "unknown", "acodec": metadata.resolvedAudioURL == nil ? "unknown" : "none",
-                                           "http_headers": metadata.httpHeaders]
-        if let format = metadata.formats.first(where: { $0.hasVideo }) {
-            if let width = format.width { videoFormat["width"] = width }
-            if let height = format.height { videoFormat["height"] = height }
+        var formats = metadata.formats.compactMap { format -> [String: Any]? in
+            guard let url = format.resolvedURL else { return nil }
+            var record: [String: Any] = ["format_id": format.id, "url": url.absoluteString, "ext": "mp4",
+                "vcodec": "unknown", "acodec": "unknown", "http_headers": metadata.httpHeaders]
+            if let width = format.width { record["width"] = width }
+            if let height = format.height { record["height"] = height }
+            if let size = format.fileSize { record["filesize"] = size }
+            return record
         }
-        var formats = [videoFormat]
+        if let video = metadata.resolvedMediaURL {
+            var videoFormat: [String: Any] = ["format_id": "feather-video", "url": video.absoluteString,
+                                               "ext": metadata.formats.first?.fileExtension ?? "mp4",
+                                               "vcodec": "unknown", "acodec": metadata.resolvedAudioURL == nil ? "unknown" : "none",
+                                               "http_headers": metadata.httpHeaders]
+            if let format = metadata.formats.first(where: { $0.hasVideo }) {
+                if let width = format.width { videoFormat["width"] = width }
+                if let height = format.height { videoFormat["height"] = height }
+            }
+            formats.append(videoFormat)
+        }
         if let audio = metadata.resolvedAudioURL {
             formats.append(["format_id": "feather-audio", "url": audio.absoluteString,
                             "ext": "m4a", "vcodec": "none", "acodec": "unknown", "http_headers": metadata.httpHeaders])

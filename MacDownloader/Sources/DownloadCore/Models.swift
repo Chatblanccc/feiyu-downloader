@@ -63,11 +63,12 @@ public struct MediaFormat: Codable, Sendable, Identifiable, Equatable {
     public let fileSize: Int64?
     public let hasVideo: Bool
     public let hasAudio: Bool
+    public let resolvedURL: URL?
     public let formatNote: String?
 
     public init(id: String, fileExtension: String? = nil, width: Int? = nil,
                 height: Int? = nil, fps: Double? = nil, fileSize: Int64? = nil,
-                hasVideo: Bool = true, hasAudio: Bool = true, formatNote: String? = nil) {
+                hasVideo: Bool = true, hasAudio: Bool = true, formatNote: String? = nil, resolvedURL: URL? = nil) {
         self.id = id
         self.fileExtension = fileExtension
         self.width = width
@@ -76,6 +77,7 @@ public struct MediaFormat: Codable, Sendable, Identifiable, Equatable {
         self.fileSize = fileSize
         self.hasVideo = hasVideo
         self.hasAudio = hasAudio
+        self.resolvedURL = resolvedURL
         self.formatNote = formatNote
     }
 }

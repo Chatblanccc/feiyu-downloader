@@ -12,7 +12,6 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = ROOT / "MacDownloader"
 VENDOR = ROOT / "work" / "vendor"
-REPAIR = VENDOR / "video-repair"
 OUTPUT = ROOT / "outputs"
 APP = OUTPUT / "飞羽下载.app"
 RELEASE = json.loads((PROJECT / "Release.json").read_text())
@@ -23,52 +22,12 @@ def run(*args, **kwargs):
     subprocess.run([str(a) for a in args], check=True, **kwargs)
 
 def source_files():
-    return [path for path in sorted(PROJECT.rglob("*")) if path.is_file() and
+    return [ROOT / "Shared" / "wechat-media.js"] + [path for path in sorted(PROJECT.rglob("*")) if path.is_file() and
             not any(part in {".build", ".swiftpm", "Validation", "__pycache__", ".DS_Store"}
                     for part in path.relative_to(PROJECT).parts)]
 
 def source_hashes():
     return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in source_files()}
-
-def verify_repair_runtime():
-    manifest_path = REPAIR / "manifest.json"
-    if not manifest_path.is_file():
-        raise SystemExit("Missing offline AI runtime; run scripts/fetch-video-repair.py first")
-    manifest = json.loads(manifest_path.read_text())
-    if manifest.get("offline") is not True or manifest.get("architecture") != "arm64":
-        raise SystemExit("AI runtime must be an offline arm64 build")
-    for item in manifest["files"]:
-        path = REPAIR / item["path"]
-        if REPAIR.resolve() not in path.resolve().parents or not path.is_file():
-            raise SystemExit("Invalid AI runtime file: " + item["path"])
-        if hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
-            raise SystemExit("AI runtime checksum changed: " + item["path"])
-    for source in (PROJECT / "VideoRepairWorker").glob("*.py"):
-        if (REPAIR / source.name).read_bytes() != source.read_bytes():
-            raise SystemExit("AI worker source changed; refresh runtime before packaging: " + source.name)
-    return manifest
-
-def sign_repair_runtime(directory):
-    # Python extension modules and their dynamic libraries are nested executable
-    # code. Sign every real Mach-O file before sealing the enclosing application.
-    magic = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce",
-             b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
-    files = []
-    for path in directory.rglob("*"):
-        if path.is_symlink() or not path.is_file():
-            continue
-        with path.open("rb") as stream:
-            if stream.read(4) in magic:
-                files.append(path)
-    for path in sorted(files, key=lambda p: (-len(p.parts), str(p))):
-        run("codesign", "--force", "--sign", "-", "--timestamp=none", path,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    manifest_path = directory / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    manifest["localSigning"] = "ad-hoc; not Developer ID signed or notarized"
-    manifest["packagedMachOFiles"] = [{"path": str(path.relative_to(directory)),
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "bytes": path.stat().st_size} for path in files]
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
 
 def main():
     global APP
@@ -78,18 +37,6 @@ def main():
     options = parser.parse_args()
     if options.app_path:
         APP = options.app_path.expanduser().absolute()
-    components = PROJECT / 'Resources' / 'AIComponents'
-    for name in ['catalog.json', 'catalog-realesrgan.json', 'locked-requirements.txt',
-                 'locked-requirements-realesrgan.txt', 'bootstrap.py']:
-        if not (components / name).is_file():
-            raise SystemExit('Missing on-demand AI catalog/bootstrap: ' + name)
-    for name, requirements in [('catalog.json', 'locked-requirements.txt'),
-                               ('catalog-realesrgan.json', 'locked-requirements-realesrgan.txt')]:
-        catalog = json.loads((components / name).read_text())
-        if catalog['requirementsSHA256'] != hashlib.sha256((components / requirements).read_bytes()).hexdigest():
-            raise SystemExit('AI requirements pin changed: ' + requirements)
-        if catalog.get('policy', {}).get('modelsBundledInApplication') is not False:
-            raise SystemExit('AI models must remain outside the application')
     before_build = source_hashes()
     public_key_path = ROOT / "updates" / "macos" / "public-key.txt"
     if not public_key_path.is_file():
@@ -153,6 +100,7 @@ def main():
     for name in ["yt-dlp", "ffmpeg", "ffprobe", "deno"]:
         shutil.copy2(VENDOR / name, tools / name)
         (tools / name).chmod(0o755)
+    shutil.copy2(ROOT / "Shared" / "wechat-media.js", resources / "wechat-media.js")
     shutil.copy2(PROJECT / "Resources" / "BrandIcon.png", resources / "BrandIcon.png")
     shutil.copytree(VENDOR / "licenses", resources / "Licenses")
     sparkle_license = PROJECT / ".build" / "artifacts" / "sparkle" / "Sparkle" / "LICENSE"
@@ -160,16 +108,6 @@ def main():
         raise SystemExit("Missing Sparkle license in the verified Swift package artifact")
     shutil.copy2(sparkle_license, resources / "Licenses" / "Sparkle-LICENSE.txt")
     shutil.copy2(VENDOR / "tools-manifest.json", resources / "tools-manifest.json")
-    # Only catalogs, bootstrap and small worker sources belong in the base app.
-    # Portable Python, native dependencies and all model weights install on demand.
-    for source, name in [(components, 'AIComponents'), (PROJECT / 'VideoRepairWorker', 'VideoRepairWorker'),
-                         (PROJECT / 'SeedVR2Worker', 'SeedVR2Worker')]:
-        shutil.copytree(source, resources / name, symlinks=True,
-                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo'))
-    forbidden = [path for path in resources.rglob('*') if path.is_file() and
-                 (path.suffix in {'.pth', '.pt', '.safetensors', '.whl'} or path.name in {'python3', 'python3.11'})]
-    if forbidden:
-        raise SystemExit('Base application unexpectedly contains AI dependencies or weights: ' + str(forbidden[0]))
     # Local validation reports can contain private source URLs and do not describe
     # this release. Keep them outside the distributable application bundle.
     iconset = ROOT / "work" / "Feather.iconset"

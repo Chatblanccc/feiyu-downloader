@@ -1,8 +1,7 @@
 import Foundation
 import SubtitleCore
-import VideoRepairCore
 
-/// Private fixtures exercise real model persistence without valid media or AI work.
+/// Private fixtures exercise real model persistence without processing real media.
 @MainActor
 enum HistoryDeletionChecks {
     static func run() async -> [String: Any] {
@@ -10,45 +9,6 @@ enum HistoryDeletionChecks {
         defer { try? FileManager.default.removeItem(at: root) }
         var checks: [String: Bool] = [:]
         do {
-            let fixture = try Fixture(root: root.appendingPathComponent("repair"), receiptsName: "video-repair-receipts")
-            let result: VideoRepairExportResult = try fixture.decodeResult([
-                "folder": fixture.media.absoluteString, "video": fixture.video.absoluteString,
-                "report": fixture.report.absoluteString, "videoBytes": fixture.bytes[fixture.video]!.count,
-                "reportBytes": fixture.bytes[fixture.report]!.count,
-                "inputInfo": fixture.info, "outputInfo": fixture.info, "receiptSaved": true
-            ])
-            let states: [VideoRepairHistoryItem.State] = [.completed, .failed, .cancelled, .interrupted]
-            let items = states.map { state in
-                var item = VideoRepairHistoryItem(request: VideoRepairRequest(input: fixture.source, destination: fixture.media))
-                item.state = state
-                if state == .completed { item.result = result }
-                return item
-            }
-            let seed = try JSONEncoder().encode(items)
-            checks.merge(try fixture.exercise(seed: seed, ids: items.map(\.id)) {
-                let model = VideoRepairApplicationModel(historyFile: fixture.history)
-                return Access(ids: { model.records.map(\.id) }, current: { model.current?.id },
-                              canRemove: model.canRemove, remove: model.remove, notice: { model.notice },
-                              snapshot: { try Self.snapshot(model.records) })
-            }.mapKeys { "repair." + $0 }) { _, new in new }
-
-            let active = VideoRepairApplicationModel(historyFile: fixture.root.appendingPathComponent("active.json"))
-            active.selectFile(fixture.source)
-            active.destination = fixture.media
-            active.start()
-            let id = active.current?.id
-            if let id {
-                active.remove(id)
-                checks["repair.preparingCannotBeRemoved"] = active.current?.id == id && !active.canRemove(id) && active.current?.state == .preparing
-                active.cancel()
-                active.remove(id)
-                checks["repair.cancellingCannotBeRemoved"] = active.current?.id == id && !active.canRemove(id) && active.current?.state == .cancelling
-            } else { checks["repair.activeTaskStarted"] = false }
-            // Cancellation happens before yielding the MainActor. The fixture is also
-            // deliberately invalid media, so it can never reach an AI worker.
-            await active.shutdown()
-            checks["repair.allProcessingStatesAreActive"] = [VideoRepairHistoryItem.State.preparing, .processing, .cancelling].allSatisfy(\.active)
-
             if #available(macOS 26.0, *) {
                 let fixture = try Fixture(root: root.appendingPathComponent("subtitle"), receiptsName: "subtitle-receipts")
                 let result: SubtitleExportResult = try fixture.decodeResult([
@@ -102,12 +62,8 @@ enum HistoryDeletionChecks {
         let media: URL
         let source: URL
         let video: URL
-        let report: URL
         let subtitles: URL
         let bytes: [URL: Data]
-        let info: [String: Any] = ["duration": 1.0, "videoDuration": 1.0, "width": 16,
-            "height": 16, "frameRate": 1.0, "videoFrameCount": 1, "audioDurations": []]
-
         init(root: URL, receiptsName: String) throws {
             self.root = root
             history = root.appendingPathComponent("history.json")
@@ -115,10 +71,9 @@ enum HistoryDeletionChecks {
             media = root.appendingPathComponent("media")
             source = media.appendingPathComponent("original.mp4")
             video = media.appendingPathComponent("export.mp4")
-            report = media.appendingPathComponent("report.json")
             subtitles = media.appendingPathComponent("subtitles.srt")
             bytes = [source: Data("unchanged original fixture".utf8), video: Data("unchanged export fixture".utf8),
-                     report: Data("unchanged report fixture".utf8), subtitles: Data("1\n00:00:00,000 --> 00:00:01,000\nFixture\n".utf8)]
+                     subtitles: Data("1\n00:00:00,000 --> 00:00:01,000\nFixture\n".utf8)]
             try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: receipts, withIntermediateDirectories: true)
             for (url, data) in bytes { try data.write(to: url) }
